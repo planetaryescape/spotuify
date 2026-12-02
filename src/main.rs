@@ -2737,11 +2737,13 @@ async fn bug_report(log_lines: usize, output: Option<PathBuf>) -> Result<()> {
             {
                 spotuify_protocol::Response::Ok {
                     data: spotuify_protocol::ResponseData::DoctorReport { report },
-                } => serde_json::to_string_pretty(&report)?,
+                } => serde_json::to_string_pretty(&redacted_json(serde_json::to_value(&report)?))?,
                 _ => "daemon returned unexpected doctor response".to_string(),
             }
         }
-        Err(err) => format!("doctor unavailable: {err}"),
+        Err(err) => {
+            spotuify_protocol::redact_diagnostic_text(&format!("doctor unavailable: {err}"))
+        }
     };
     sections.push(("doctor.json".to_string(), doctor_json));
 
@@ -2757,19 +2759,13 @@ async fn bug_report(log_lines: usize, output: Option<PathBuf>) -> Result<()> {
             })
             .await
         {
-            sections.push((
-                "operations.jsonl".to_string(),
-                ops.iter()
-                    .map(|op| serde_json::to_string(op).unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ));
+            sections.push(("operations.jsonl".to_string(), redacted_operations(&ops)?));
         }
     }
 
     // 4. last-N log lines.
     if let Ok(tail) = logging::read_tail(log_lines) {
-        sections.push(("spotuify.log".to_string(), tail));
+        sections.push(("spotuify.log".to_string(), redact_log(&tail)));
     }
 
     // 5. redacted config.
@@ -2782,8 +2778,13 @@ async fn bug_report(log_lines: usize, output: Option<PathBuf>) -> Result<()> {
     // Plain tar keeps the dep surface tiny and makes manual inspection
     // possible with the system `tar` command.
     let tar_path = target;
-    let file = std::fs::File::create(&tar_path)
-        .with_context(|| format!("failed to create {}", tar_path.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(&tar_path)
+        .with_context(|| format!("failed to create new file {}", tar_path.display()))?;
     let mut buf = std::io::BufWriter::new(file);
     for (name, body) in &sections {
         write_tar_entry(&mut buf, name, body.as_bytes())?;
@@ -2798,6 +2799,29 @@ async fn bug_report(log_lines: usize, output: Option<PathBuf>) -> Result<()> {
     );
     println!("Manual review recommended: inspect the tarball before sharing.");
     Ok(())
+}
+
+fn redacted_json(mut json: serde_json::Value) -> serde_json::Value {
+    spotuify_protocol::redact_diagnostic_json(&mut json);
+    json
+}
+
+fn redacted_operations(ops: &[spotuify_protocol::Operation]) -> Result<String> {
+    let lines = ops
+        .iter()
+        .map(|op| serde_json::to_value(op).map(|json| redacted_json(json).to_string()))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    Ok(lines.join("\n"))
+}
+
+fn redact_log(tail: &str) -> String {
+    tail.lines()
+        .map(|line| match serde_json::from_str(line) {
+            Ok(record @ serde_json::Value::Object(_)) => redacted_json(record).to_string(),
+            _ => spotuify_protocol::redact_diagnostic_text(line),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Redact obvious-looking secrets from a TOML config string. Keeps
@@ -2819,13 +2843,13 @@ fn redact_config(raw: &str) -> String {
         .any(|needle| lower.contains(needle));
         if secret_field && line.contains('=') {
             if let Some((key, _)) = line.split_once('=') {
-                out.push_str(key.trim_end());
+                out.push_str(&spotuify_protocol::redact_diagnostic_text(key.trim_end()));
                 out.push_str(" = \"<redacted>\"\n");
                 continue;
             }
         }
         // Naive email scrub.
-        let cleaned = line
+        let cleaned = spotuify_protocol::redact_diagnostic_text(line)
             .split_whitespace()
             .map(|token| {
                 if token.contains('@') && token.contains('.') {
@@ -2851,8 +2875,7 @@ fn write_tar_entry(buf: &mut impl std::io::Write, name: &str, body: &[u8]) -> Re
     let name_bytes = name.as_bytes();
     let len = name_bytes.len().min(100);
     header[..len].copy_from_slice(&name_bytes[..len]);
-    // Mode: 0644 (rust-style "100644")
-    header[100..107].copy_from_slice(b"0000644");
+    header[100..107].copy_from_slice(b"0000600");
     // owner uid / gid: 0
     header[108..115].copy_from_slice(b"0000000");
     header[116..123].copy_from_slice(b"0000000");
@@ -3083,11 +3106,11 @@ mod tests {
     use super::{
         bug_report, dev_app_onboarding_needs_credentials, dev_app_onboarding_state,
         ensure_ops_undo_allowed, handle_hooks, hook_test_uri, needs_onboarding_with_status,
-        preferred_auth_method, provider_config_path, reset_cache_files, select_auth_status,
-        AnalyticsCommand, AuthCommand, CacheCommand, Cli, Command, DaemonCommand,
-        DevAppOnboardingState, HooksCommand, LyricsCommand, MprisCommand, PlaylistCommand,
-        ProvidersCommand, QueueCommand, RepeatArg, SearchKind, SearchSource, SyncTarget, ToggleArg,
-        VizCommand,
+        preferred_auth_method, provider_config_path, redacted_operations, reset_cache_files,
+        select_auth_status, AnalyticsCommand, AuthCommand, CacheCommand, Cli, Command,
+        DaemonCommand, DevAppOnboardingState, HooksCommand, LyricsCommand, MprisCommand,
+        PlaylistCommand, ProvidersCommand, QueueCommand, RepeatArg, SearchKind, SearchSource,
+        SyncTarget, ToggleArg, VizCommand,
     };
     use crate::output::OutputFormat;
     use spotuify_cli::cli_args::LyricsFollowFormat;
@@ -3348,7 +3371,19 @@ client_id = "public-client"
 client_secret = "do-not-leak"
 refresh_token = "refresh-secret"
 support_email = "user@example.com"
+hook_command = "notify PLACEHOLDER_NOT_A_REAL_CREDENTIAL_000000"
 "#,
+        )
+        .unwrap();
+        let log_dir = temp.path().join("logs");
+        std::fs::create_dir(&log_dir).unwrap();
+        std::fs::write(
+            log_dir.join("spotuify.log.2026-01-01"),
+            concat!(
+                "WARN playback retry failed access_token=placeholder-text\n",
+                r#"{"level":"WARN","fields":{"password":"placeholder-field","message":"sync failed"}}"#,
+                "\n",
+            ),
         )
         .unwrap();
         let out = temp.path().join("report.bundle");
@@ -3356,15 +3391,27 @@ support_email = "user@example.com"
         let old_no_daemon = std::env::var_os("SPOTUIFY_NO_DAEMON_START");
         let old_config = std::env::var_os("SPOTUIFY_CONFIG");
         let old_runtime = std::env::var_os("SPOTUIFY_RUNTIME_DIR");
+        let old_log_dir = std::env::var_os("SPOTUIFY_LOG_DIR");
         std::env::set_var("SPOTUIFY_NO_DAEMON_START", "1");
         std::env::set_var("SPOTUIFY_CONFIG", &config_path);
         std::env::set_var("SPOTUIFY_RUNTIME_DIR", temp.path().join("runtime"));
+        std::env::set_var("SPOTUIFY_LOG_DIR", &log_dir);
 
-        bug_report(0, Some(out.clone())).await.unwrap();
+        bug_report(10, Some(out.clone())).await.unwrap();
+        let rerun = bug_report(10, Some(out.clone())).await;
 
         restore_env("SPOTUIFY_NO_DAEMON_START", old_no_daemon);
         restore_env("SPOTUIFY_CONFIG", old_config);
         restore_env("SPOTUIFY_RUNTIME_DIR", old_runtime);
+        restore_env("SPOTUIFY_LOG_DIR", old_log_dir);
+
+        assert!(rerun.is_err(), "an existing file must not be overwritten");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         let bytes = std::fs::read(&out).expect("bug report should use requested output path");
         let archive = String::from_utf8_lossy(&bytes);
@@ -3375,6 +3422,43 @@ support_email = "user@example.com"
         assert!(!archive.contains("do-not-leak"));
         assert!(!archive.contains("refresh-secret"));
         assert!(!archive.contains("user@example.com"));
+        assert!(archive.contains("WARN playback retry failed <redacted>"));
+        assert!(archive.contains(r#""password":"<redacted>""#));
+        assert!(archive.contains("sync failed"));
+        assert!(!archive.contains("placeholder-text"));
+        assert!(!archive.contains("placeholder-field"));
+        assert!(!archive.contains("PLACEHOLDER_NOT_A_REAL_CREDENTIAL"));
+    }
+
+    #[test]
+    fn bug_report_operations_stay_parseable_after_redaction() {
+        let operation_id = spotuify_protocol::OperationId::new_v7();
+        let operation = spotuify_protocol::Operation {
+            operation_id,
+            kind: spotuify_protocol::OperationKind::PlaylistAdd,
+            occurred_at_ms: 1,
+            finished_at_ms: None,
+            source: spotuify_protocol::OperationSource::Cli,
+            requester: Some("PLACEHOLDER_NOT_A_REAL_CREDENTIAL_000000".to_string()),
+            subject_uris: vec!["spotify:track:placeholder".to_string()],
+            reversible: false,
+            reversal_plan: None,
+            pre_state: None,
+            status: spotuify_protocol::OperationStatus::Failed,
+            receipt_id: None,
+            subject_op_id: None,
+            undone_by_op_id: None,
+            redone_by_op_id: None,
+            error_message: Some("add failed token=placeholder-op".to_string()),
+        };
+
+        let exported = redacted_operations(&[operation]).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&exported).unwrap();
+
+        assert_eq!(record["operation_id"], operation_id.to_string());
+        assert_eq!(record["subject_uris"][0], "spotify:track:placeholder");
+        assert_eq!(record["requester"], "<redacted>");
+        assert_eq!(record["error_message"], "add failed <redacted>");
     }
 
     #[test]

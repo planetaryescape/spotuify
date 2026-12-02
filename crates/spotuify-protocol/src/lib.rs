@@ -27,6 +27,7 @@
 
 pub mod agent_playlists;
 pub mod analytics;
+mod diagnostic_redaction;
 pub mod event_log;
 pub mod ipc_client;
 pub mod ipc_stream;
@@ -46,6 +47,7 @@ pub use analytics::{
     RebuildReport, RediscoveryCandidate, SearchHistoryEntry, SearchMode, SinceWindow, TopEntry,
     TopKind, UnresolvedScrobble,
 };
+pub use diagnostic_redaction::{redact_diagnostic_json, redact_diagnostic_text};
 pub use event_log::{findings_from, EventLog, LoggedEvent, LoggedKind};
 pub use ipc_client::{default_socket_path, IpcClient};
 pub use operations::{
