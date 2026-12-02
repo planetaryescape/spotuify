@@ -11,6 +11,6 @@ One markdown file per issue, named `NNN-short-slug.md`. These are scoped finding
 - [006](006-playlist-queue-reconnect.md): closed; installed 0.1.111 preserves playlist queue progression through reconnect.
 - [007](007-stale-playback-poll.md): closed; installed 0.1.112 rejects stale playback polls during native track transitions.
 - [008](008-fake-tmux-first-run-scan.md): worked around; the test fixture warms each new fake `tmux` before the bounded probe.
-- [009](009-tmux-probe-reads-active-window.md): open; the tmux probe reports a background window as visible.
+- [009](009-tmux-probe-reads-active-window.md): fixed locally, not released; the tmux probe targets the invoking pane.
 
 Current implementation and evidence: [recovery handover](../implementation/2026-10-26-recovery-handover.md).

@@ -1171,9 +1171,10 @@ pub(crate) enum TmuxProbe {
     Visible,
     /// tmux answered and nobody is watching this window.
     NotVisible,
-    /// tmux did not answer: no binary, a wedged server, or a reply we could
-    /// not read. Distinct from `NotVisible` because a non-answer also means
-    /// every `Picker` constructor is a hazard — see [`build_picker`].
+    /// tmux did not answer: no pane id to ask about, no binary, a wedged
+    /// server, or a reply we could not read. Distinct from `NotVisible`
+    /// because a non-answer also means every `Picker` constructor is a hazard
+    /// — see [`build_picker`].
     Unknown,
 }
 
@@ -1193,7 +1194,8 @@ pub(crate) enum TmuxProbe {
 /// answer is unlikely to come.
 async fn terminal_query_is_safe() -> (bool, Option<TmuxProbe>) {
     let probe = if std::env::var_os("TMUX").is_some() {
-        Some(tmux_window_visibility("tmux").await)
+        let pane = std::env::var("TMUX_PANE").ok();
+        Some(tmux_window_visibility("tmux", pane.as_deref()).await)
     } else {
         None
     };
@@ -1247,9 +1249,18 @@ fn query_is_safe(
 /// `program` is the tmux binary to run; tests point it at a stand-in. Bounded
 /// by [`TMUX_PROBE_TIMEOUT`] with `kill_on_drop`, so a wedged server costs a
 /// deadline rather than the whole startup, and leaves no child behind.
-async fn tmux_window_visibility(program: &str) -> TmuxProbe {
+async fn tmux_window_visibility(program: &str, pane: Option<&str>) -> TmuxProbe {
+    let Some(pane) = pane.filter(|pane| is_tmux_pane_id(pane)) else {
+        return TmuxProbe::Unknown;
+    };
     let probe = tokio::process::Command::new(program)
-        .args(["display-message", "-p", "#{window_active_clients}"])
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{window_active_clients}",
+        ])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -1267,6 +1278,12 @@ async fn tmux_window_visibility(program: &str) -> TmuxProbe {
         Ok(_) => TmuxProbe::Visible,
         Err(_) => TmuxProbe::Unknown,
     }
+}
+
+fn is_tmux_pane_id(value: &str) -> bool {
+    value
+        .strip_prefix('%')
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Where the picker's protocol guess comes from.
@@ -9159,6 +9176,33 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn answer_for_pane_7(clients: u32) -> String {
+        format!(
+            "[ \"$*\" = 'display-message -p -t %7 #{{window_active_clients}}' ] || exit 64\necho {clients}"
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_tmux_probe_does_not_guess_which_pane_invoked_it() {
+        let watched = FakeTmux::new("echo 1");
+        for pane in [
+            None,
+            Some(""),
+            Some("%"),
+            Some("1"),
+            Some("q:0"),
+            Some("%7x"),
+        ] {
+            assert_eq!(
+                tmux_window_visibility(&watched.program(), pane).await,
+                TmuxProbe::Unknown,
+                "TMUX_PANE={pane:?}"
+            );
+        }
+    }
+
     /// The probe drives a real child process, so the timeout, `kill_on_drop`,
     /// and the reply parsing are all live here. Asserting only on the pure
     /// `query_is_safe` would stay green with the bound removed entirely.
@@ -9191,7 +9235,7 @@ mod tests {
                 None
             })
         };
-        let verdict = tmux_window_visibility(&hung.program()).await;
+        let verdict = tmux_window_visibility(&hung.program(), Some("%7")).await;
         let elapsed = start.elapsed();
         let spawned_pid = watcher.await.expect("pid watcher");
 
@@ -9219,41 +9263,40 @@ mod tests {
             spawned_pid.unwrap_or_default()
         );
 
-        // A clean "nobody is watching". The fakes answer only the format
-        // string the probe is supposed to ask for, so swapping it back to
-        // `#{session_attached}` turns every clean answer into `Unknown`.
-        let idle =
-            FakeTmux::new("case $* in *window_active_clients*) echo 0 ;; *) exit 64 ;; esac");
+        // A clean "nobody is watching". The fakes answer only the target and
+        // format string the probe is supposed to ask for, so dropping `-t` or
+        // swapping back to `#{session_attached}` turns every clean answer into
+        // `Unknown`.
+        let idle = FakeTmux::new(&answer_for_pane_7(0));
         assert_eq!(
-            tmux_window_visibility(&idle.program()).await,
+            tmux_window_visibility(&idle.program(), Some("%7")).await,
             TmuxProbe::NotVisible
         );
 
         // A clean "someone is watching".
-        let watched =
-            FakeTmux::new("case $* in *window_active_clients*) echo 1 ;; *) exit 64 ;; esac");
+        let watched = FakeTmux::new(&answer_for_pane_7(1));
         assert_eq!(
-            tmux_window_visibility(&watched.program()).await,
+            tmux_window_visibility(&watched.program(), Some("%7")).await,
             TmuxProbe::Visible
         );
 
         // Answered, but with something we cannot read: not a yes.
         let babbling = FakeTmux::new("echo not-a-number");
         assert_eq!(
-            tmux_window_visibility(&babbling.program()).await,
+            tmux_window_visibility(&babbling.program(), Some("%7")).await,
             TmuxProbe::Unknown
         );
 
         // Answered with a failure status: not a yes either.
         let failing = FakeTmux::new("exit 1");
         assert_eq!(
-            tmux_window_visibility(&failing.program()).await,
+            tmux_window_visibility(&failing.program(), Some("%7")).await,
             TmuxProbe::Unknown
         );
 
         // No binary at all — the common non-tmux case — must not hang.
         assert_eq!(
-            tmux_window_visibility("/nonexistent/spotuify-no-such-tmux").await,
+            tmux_window_visibility("/nonexistent/spotuify-no-such-tmux", Some("%7")).await,
             TmuxProbe::Unknown
         );
     }
