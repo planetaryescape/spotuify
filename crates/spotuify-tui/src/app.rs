@@ -9122,12 +9122,21 @@ mod tests {
         fn new(body: &str) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("tmux");
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake tmux");
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\n[ \"$1\" = warm-up ] && exit 0\n{body}\n"),
+            )
+            .expect("write fake tmux");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("chmod fake tmux");
+                let status = std::process::Command::new(&path)
+                    .arg("warm-up")
+                    .status()
+                    .expect("warm up fake tmux");
+                assert!(status.success(), "fake tmux warm-up failed: {status}");
             }
             Self { dir }
         }

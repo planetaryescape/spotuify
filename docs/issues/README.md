@@ -10,5 +10,7 @@ One markdown file per issue, named `NNN-short-slug.md`. These are scoped finding
 - [005](005-contextual-play-cli-gap.md): implemented CLI/MCP contextual track-play parity; final verification in the handover.
 - [006](006-playlist-queue-reconnect.md): closed; installed 0.1.111 preserves playlist queue progression through reconnect.
 - [007](007-stale-playback-poll.md): closed; installed 0.1.112 rejects stale playback polls during native track transitions.
+- [008](008-fake-tmux-first-run-scan.md): worked around; the test fixture warms each new fake `tmux` before the bounded probe.
+- [009](009-tmux-probe-reads-active-window.md): open; the tmux probe reports a background window as visible.
 
 Current implementation and evidence: [recovery handover](../implementation/2026-10-26-recovery-handover.md).
