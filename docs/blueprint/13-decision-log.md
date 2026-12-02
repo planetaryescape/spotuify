@@ -1735,3 +1735,19 @@ failure and exits 0.
 
 Keep the provider version precondition on playlist writes. A concurrent write
 that loses the version check is now reported as a failure.
+
+### D-057: The tmux probe asks about the invoking pane or reports `Unknown` (2026-12-02)
+
+`tmux display-message` without `-t` answers for the active window, so a TUI in
+a background window read as visible. The probe now passes `-t` with
+`TMUX_PANE`.
+
+The probe accepts only a pane id, `%` followed by digits. When `TMUX` is set
+and `TMUX_PANE` is missing or is not a pane id, the probe returns `Unknown`
+without running tmux. The TUI then does not query the terminal and draws cover
+art with halfblocks. On tmux 3.7b an empty `-t` answers for the active window,
+and a number such as `1` selects a window, so neither value can be passed on.
+
+On tmux 3.7b a `display-popup` has `TMUX` set and no `TMUX_PANE`. A TUI started
+in a popup therefore uses halfblocks. There is no fallback to an untargeted
+query, because it cannot tell a popup from a pane that lost the variable.
