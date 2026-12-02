@@ -1976,6 +1976,94 @@ pub fn print_item_receipt(action: &str, item: &MediaItem, format: OutputFormat) 
     write_item_receipt(&mut io::stdout(), action, item, format)
 }
 
+pub fn print_pending_basic_receipt(
+    action: &str,
+    pending: usize,
+    message: &str,
+    format: OutputFormat,
+) -> Result<()> {
+    write_pending_basic_receipt(&mut io::stdout(), action, pending, message, format)
+}
+
+fn write_pending_basic_receipt<W: Write>(
+    writer: &mut W,
+    action: &str,
+    pending: usize,
+    message: &str,
+    format: OutputFormat,
+) -> Result<()> {
+    let receipt = serde_json::json!({
+        "ok": true,
+        "action": action,
+        "pending": pending,
+        "message": message,
+    });
+    match format {
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut *writer, &receipt)?;
+            writeln!(writer)?;
+            Ok(())
+        }
+        OutputFormat::Jsonl => {
+            writeln!(writer, "{}", serde_json::to_string(&receipt)?)?;
+            Ok(())
+        }
+        OutputFormat::Csv | OutputFormat::Ids => {
+            write_basic_receipt(writer, action, message, format)
+        }
+        OutputFormat::Table => {
+            writeln!(writer, "{message}")?;
+            Ok(())
+        }
+    }
+}
+
+pub fn print_pending_item_receipt(
+    action: &str,
+    item: &MediaItem,
+    message: &str,
+    format: OutputFormat,
+) -> Result<()> {
+    write_pending_item_receipt(&mut io::stdout(), action, item, message, format)?;
+    if matches!(format, OutputFormat::Csv | OutputFormat::Ids) {
+        writeln!(io::stderr(), "{message}")?;
+    }
+    Ok(())
+}
+
+fn write_pending_item_receipt<W: Write>(
+    writer: &mut W,
+    action: &str,
+    item: &MediaItem,
+    message: &str,
+    format: OutputFormat,
+) -> Result<()> {
+    let receipt = serde_json::json!({
+        "ok": true,
+        "action": action,
+        "item": item,
+        "pending": 1,
+        "message": message,
+    });
+    match format {
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut *writer, &receipt)?;
+            writeln!(writer)?;
+            Ok(())
+        }
+        OutputFormat::Jsonl => {
+            writeln!(writer, "{}", serde_json::to_string(&receipt)?)?;
+            Ok(())
+        }
+        OutputFormat::Csv | OutputFormat::Ids => write_item_receipt(writer, action, item, format),
+        OutputFormat::Table => {
+            writeln!(writer, "{message}")?;
+            writeln!(writer, "{} {SEP} {}", item.name, item.uri)?;
+            Ok(())
+        }
+    }
+}
+
 pub fn print_mutation_output(receipt: &MutationOutput, format: OutputFormat) -> Result<()> {
     write_mutation_output(&mut io::stdout(), receipt, format)
 }
@@ -3378,8 +3466,9 @@ mod tests {
 
     use super::{
         provider_catalog_payload, render_lyrics_lrc, write_basic_receipt, write_item_receipt,
-        write_media_items, write_mutation_output, write_playlist_create_receipt,
-        write_theme_csv_row, write_themes_table, AudioOutputsOutput, MutationOutput, OutputFormat,
+        write_media_items, write_mutation_output, write_pending_basic_receipt,
+        write_pending_item_receipt, write_playlist_create_receipt, write_theme_csv_row,
+        write_themes_table, AudioOutputsOutput, MutationOutput, OutputFormat,
     };
     use crate::style::Style;
     use spotuify_core::{
@@ -3654,6 +3743,41 @@ mod tests {
         assert_eq!(value["playlist_uri"], "spotify:playlist:playlist-1");
         assert_eq!(value["added_item_count"], 2);
         assert_eq!(value["action"], "playlist-create");
+    }
+
+    #[test]
+    fn pending_receipts_add_a_pending_count_and_keep_csv_and_ids_columns() {
+        let item = MediaItem {
+            uri: "spotify:track:1".to_string(),
+            name: "One".to_string(),
+            ..Default::default()
+        };
+        let render = |format| {
+            let mut single = Vec::new();
+            write_pending_item_receipt(&mut single, "queue", &item, "not confirmed", format)
+                .expect("pending item receipt should write");
+            let mut batch = Vec::new();
+            write_pending_basic_receipt(&mut batch, "queue", 2, "not confirmed", format)
+                .expect("pending batch receipt should write");
+            (single, batch)
+        };
+
+        let (single, batch) = render(OutputFormat::Json);
+        assert_eq!(json_value(&single)["pending"], 1);
+        assert_eq!(json_value(&single)["item"]["uri"], "spotify:track:1");
+        assert_eq!(json_value(&batch)["pending"], 2);
+        assert_eq!(json_value(&batch)["message"], "not confirmed");
+
+        let (single, batch) = render(OutputFormat::Csv);
+        assert!(single.starts_with(b"ok,action,id,uri,type,name,subtitle\n"));
+        assert_eq!(batch, b"ok,action,message\ntrue,queue,not confirmed\n");
+
+        let (single, _) = render(OutputFormat::Ids);
+        assert_eq!(single, b"spotify:track:1\n");
+
+        let (single, batch) = render(OutputFormat::Table);
+        assert!(single.starts_with(b"not confirmed\n"));
+        assert_eq!(batch, b"not confirmed\n");
     }
 
     #[test]
