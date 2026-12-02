@@ -98,9 +98,12 @@ impl Drop for MockSpotify {
 }
 
 fn track(n: u32) -> Value {
+    let id = format!("fixture-track-{n}");
+    let uri = spotuify_core::ResourceUri::spotify(spotuify_core::MediaKind::Track, &id)
+        .expect("valid fixture track ID");
     json!({
-        "id": format!("fixture-track-{n}"),
-        "uri": format!("spotify:track:fixture-track-{n}"),
+        "id": id,
+        "uri": uri.to_string(),
         "name": format!("Fixture Song {n}"),
         "duration_ms": 180_000,
         "artists": [{"id": "fixture-artist", "uri": "spotify:artist:fixture-artist", "name": "Fixture Artist"}],
