@@ -361,7 +361,7 @@ const COMMAND_EXAMPLES = {
   'generate-man-page': ['spotuify generate man-page > spotuify.1'],
   reload: ['spotuify reload'],
   reconnect: ['spotuify reconnect'],
-  'bug-report': ['spotuify bug-report --log-lines 500 --output spotuify-report.tar.gz'],
+  'bug-report': ['spotuify bug-report --log-lines 500'],
   reindex: ['spotuify reindex --format json'],
   cache: ['spotuify cache status', 'spotuify cache repair'],
   'cache-status': ['spotuify cache status --format json'],
@@ -707,7 +707,7 @@ const EXTRA_HELP = {
     usage: 'spotuify bug-report [OPTIONS]',
     options: [
       '      --log-lines <LOG_LINES>  Last N log lines to include [default: 200]',
-      '      --output <OUTPUT>        Output path. Defaults to ./spotuify-bug-report-<ts>.tar.gz',
+      '      --output <OUTPUT>        Output path. Defaults to ./spotuify-bug-report-<ts>.tar',
     ],
   }),
 };

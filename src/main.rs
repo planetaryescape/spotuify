@@ -2782,9 +2782,17 @@ async fn bug_report(log_lines: usize, output: Option<PathBuf>) -> Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options
-        .open(&tar_path)
-        .with_context(|| format!("failed to create new file {}", tar_path.display()))?;
+    let file = options.open(&tar_path).map_err(|error| {
+        let message = if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "{} already exists. Choose a new --output path.",
+                tar_path.display()
+            )
+        } else {
+            format!("failed to create {}", tar_path.display())
+        };
+        anyhow::Error::new(error).context(message)
+    })?;
     let mut buf = std::io::BufWriter::new(file);
     for (name, body) in &sections {
         write_tar_entry(&mut buf, name, body.as_bytes())?;

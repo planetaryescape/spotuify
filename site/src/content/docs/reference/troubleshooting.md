@@ -299,7 +299,7 @@ spotuify logs tail 200
 ## Bug report
 
 ```bash
-spotuify bug-report --log-lines 500 --output spotuify-report.tar.gz
+spotuify bug-report --log-lines 500
 ```
 
 The bundle is local. Inspect it before sharing.
