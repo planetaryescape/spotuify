@@ -1775,3 +1775,23 @@ and a number such as `1` selects a window, so neither value can be passed on.
 On tmux 3.7b a `display-popup` has `TMUX` set and no `TMUX_PANE`. A TUI started
 in a popup therefore uses halfblocks. There is no fallback to an untargeted
 query, because it cannot tell a popup from a pane that lost the variable.
+
+### D-059: Rate-limit cooldowns are keyed by endpoint, not by resource ID (2026-12-03)
+
+The persisted cooldown key replaces the resource ID in top-level resource
+paths with `{id}`. A 429 on `DELETE /playlists/A/followers` now holds
+`DELETE /playlists/B/followers` too. Before this change the key held the
+playlist ID. A cleanup run then sent the next playlist's delete straight back
+to Spotify during `Retry-After`.
+
+Spotify's [rate-limit guide](https://developer.spotify.com/documentation/web-api/concepts/rate-limits)
+says the limit is app-wide over a rolling 30-second window. A few endpoints,
+such as playlist image upload, have their own limit. A per-ID key matches
+neither model. The key stays per endpoint and per bearer (D-055). A fully
+app-wide cooldown would also hold playback commands after a search 429. That
+is a separate product decision. The human-facing error scope still names the
+concrete path.
+
+`playlist unfollow` now waits for the daemon's terminal result, like the
+playlist writes in D-056. A rate-limited delete exits non-zero with the retry
+time. Before, it printed `ok: true` while `ops log` recorded the failure.

@@ -263,7 +263,7 @@ impl SpotifyClient {
         } else {
             "dev-app"
         };
-        format!("{bearer} {endpoint_scope}")
+        format!("{bearer} {}", cooldown_endpoint(endpoint_scope))
     }
 
     pub fn with_default_priority(mut self, priority: Priority) -> Self {
@@ -1835,6 +1835,29 @@ fn rate_limit_bucket_path() -> PathBuf {
 fn endpoint_scope(method: &Method, path: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
     format!("{method} {path}")
+}
+
+const ID_ADDRESSED_COLLECTIONS: &[&str] = &[
+    "albums",
+    "artists",
+    "audiobooks",
+    "chapters",
+    "episodes",
+    "playlists",
+    "shows",
+    "tracks",
+    "users",
+];
+
+fn cooldown_endpoint(endpoint_scope: &str) -> String {
+    let Some((method, path)) = endpoint_scope.split_once(' ') else {
+        return endpoint_scope.to_string();
+    };
+    let mut segments: Vec<&str> = path.split('/').collect();
+    if segments.len() > 2 && ID_ADDRESSED_COLLECTIONS.contains(&segments[1]) {
+        segments[2] = "{id}";
+    }
+    format!("{method} {}", segments.join("/"))
 }
 
 pub(crate) fn endpoint_needs_first_party(method: &Method, path: &str) -> bool {
@@ -3854,15 +3877,50 @@ mod tests {
         );
         for path in ["/me/playlists", "/playlists/p/items?position=0"] {
             let scope = super::endpoint_scope(&Method::POST, path);
+            let key = super::cooldown_endpoint(&scope);
             assert_eq!(
                 hybrid.cooldown_scope(&Method::POST, path, &scope),
-                format!("dev-app {scope}")
+                format!("dev-app {key}")
             );
             assert_eq!(
                 first_party.cooldown_scope(&Method::POST, path, &scope),
-                format!("first-party {scope}")
+                format!("first-party {key}")
             );
         }
+    }
+
+    #[test]
+    fn cooldown_keys_share_one_endpoint_across_resource_ids() {
+        let client = SpotifyClient::new(test_config()).expect("test client should build");
+        let key = |method: Method, path: &str| {
+            let scope = super::endpoint_scope(&method, path);
+            client.cooldown_scope(&method, path, &scope)
+        };
+        assert_eq!(
+            key(Method::DELETE, "/playlists/first/followers"),
+            key(Method::DELETE, "/playlists/second/followers")
+        );
+        assert_eq!(
+            key(Method::DELETE, "/playlists/first/followers"),
+            "dev-app DELETE /playlists/{id}/followers"
+        );
+        assert_ne!(
+            key(Method::DELETE, "/playlists/first/followers"),
+            key(Method::DELETE, "/playlists/first/items")
+        );
+        assert_eq!(
+            key(Method::GET, "/tracks/a?market=GB"),
+            "dev-app GET /tracks/{id}"
+        );
+        assert_eq!(key(Method::GET, "/tracks?ids=a,b"), "dev-app GET /tracks");
+        assert_eq!(
+            key(Method::GET, "/me/tracks/contains?ids=a"),
+            "dev-app GET /me/tracks/contains"
+        );
+        assert_eq!(
+            key(Method::GET, "/me/playlists"),
+            "dev-app GET /me/playlists"
+        );
     }
 
     #[tokio::test]

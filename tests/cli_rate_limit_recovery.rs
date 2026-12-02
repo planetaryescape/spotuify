@@ -16,6 +16,8 @@ use tempfile::TempDir;
 
 const RETRY_AFTER_SECS: u64 = 8;
 const FIXTURE_BEARER: &str = "spotuify-fixture-bearer";
+const FIXTURE_PLAYLIST_A: &str = "fixtureCleanupA";
+const FIXTURE_PLAYLIST_B: &str = "fixtureCleanupB";
 
 #[derive(Clone)]
 struct Reply {
@@ -111,6 +113,20 @@ fn track(n: u32) -> Value {
     })
 }
 
+fn playlist(id: &str) -> Value {
+    json!({
+        "id": id,
+        "uri": format!("spotify:playlist:{id}"),
+        "name": format!("Cleanup {id}"),
+        "owner": {"id": "fixture-user", "display_name": "Fixture"},
+        "public": false,
+        "collaborative": false,
+        "snapshot_id": format!("{id}-snapshot"),
+        "images": [],
+        "items": {"total": 0, "href": ""}
+    })
+}
+
 fn page(items: Vec<Value>) -> Value {
     json!({
         "items": items.clone(),
@@ -148,6 +164,18 @@ fn default_reply(method: &str, path: &str) -> Reply {
             json!({"added_at": "2026-01-02T00:00:00Z", "track": track(2)}),
         ])),
         ("GET", "/v1/search") => ok(json!({"tracks": page(vec![track(3)])})),
+        ("GET", "/v1/me/playlists") => ok(page(vec![
+            playlist(FIXTURE_PLAYLIST_A),
+            playlist(FIXTURE_PLAYLIST_B),
+        ])),
+        ("GET", p) if p.starts_with("/v1/playlists/") && p.matches('/').count() == 3 => {
+            ok(playlist(p.trim_start_matches("/v1/playlists/")))
+        }
+        ("DELETE", p) if p.starts_with("/v1/playlists/") && p.ends_with("/followers") => Reply {
+            status: 200,
+            headers: Vec::new(),
+            body: None,
+        },
         ("GET", "/v1/me/following") => ok(json!({
             "artists": {"items": [], "next": null, "total": 0, "cursors": {"after": null}, "limit": 50}
         })),
@@ -435,4 +463,129 @@ fn rate_limited_search_reports_cooldown_serves_cache_and_recovers() {
         .bearers()
         .iter()
         .all(|bearer| bearer.as_deref() == Some(&format!("Bearer {FIXTURE_BEARER}"))));
+}
+
+fn followers_path(id: &str) -> String {
+    format!("/v1/playlists/{id}/followers")
+}
+
+fn unfollow_ops(fixture: &Fixture) -> Vec<(String, String, Option<String>)> {
+    let ops = fixture.json(&["ops", "log", "--limit", "50", "--format", "json"]);
+    let mut rows: Vec<_> = ops
+        .as_array()
+        .expect("ops log is an array")
+        .iter()
+        .filter(|op| op["kind"] == "playlist_unfollow")
+        .map(|op| {
+            (
+                op["subject_uris"][0]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                op["status"].as_str().unwrap_or_default().to_string(),
+                op["error_message"].as_str().map(str::to_string),
+            )
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+#[test]
+fn rate_limited_playlist_cleanup_holds_every_playlist_and_recovers() {
+    let fixture = Fixture::new();
+    let unfollow = |id: &str| {
+        fixture.run(&[
+            "playlist",
+            "unfollow",
+            &format!("spotify:playlist:{id}"),
+            "--yes",
+            "--format",
+            "json",
+        ])
+    };
+    let _ = fixture.run(&["sync", "playlists", "--format", "json"]);
+    let listed = fixture.json(&["playlists", "--format", "json"]);
+    assert_eq!(listed.as_array().map(Vec::len), Some(2), "{listed:#}");
+
+    let path_a = followers_path(FIXTURE_PLAYLIST_A);
+    let path_b = followers_path(FIXTURE_PLAYLIST_B);
+    fixture.mock.set(&path_a, rate_limited(RETRY_AFTER_SECS));
+    let limited_at = Instant::now();
+
+    let limited = unfollow(FIXTURE_PLAYLIST_A);
+    let stderr = String::from_utf8_lossy(&limited.stderr);
+    assert_eq!(limited.status.code(), Some(6), "stderr: {stderr}");
+    assert!(
+        stderr.contains(&format!("retry in {RETRY_AFTER_SECS}s")),
+        "a rate-limited delete must not report success: {stderr}"
+    );
+    assert_eq!(fixture.mock.count("DELETE", &path_a), 1);
+
+    let second = unfollow(FIXTURE_PLAYLIST_B);
+    let second_stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(6), "stderr: {second_stderr}");
+    assert!(second_stderr.contains("retry in"), "{second_stderr}");
+    assert_eq!(
+        fixture.mock.count("DELETE", &path_b),
+        0,
+        "a second playlist's delete must wait out the same endpoint cooldown"
+    );
+
+    let repeat = unfollow(FIXTURE_PLAYLIST_A);
+    assert_eq!(repeat.status.code(), Some(6));
+    assert_eq!(
+        fixture.mock.count("DELETE", &path_a),
+        1,
+        "no upstream retry during Retry-After"
+    );
+    assert!(
+        limited_at.elapsed() < Duration::from_secs(RETRY_AFTER_SECS - 5),
+        "cooldown checks must run while the cooldown exceeds the in-request sleep cap"
+    );
+
+    let a_uri = format!("spotify:playlist:{FIXTURE_PLAYLIST_A}");
+    let b_uri = format!("spotify:playlist:{FIXTURE_PLAYLIST_B}");
+    let ops = unfollow_ops(&fixture);
+    let subjects: Vec<_> = ops.iter().map(|(uri, _, _)| uri.clone()).collect();
+    assert_eq!(subjects, vec![a_uri.clone(), b_uri.clone(), a_uri.clone()]);
+    assert!(
+        ops.iter().all(|(_, status, error)| status == "failed"
+            && error.as_deref().is_some_and(|e| e.contains("rate limited"))),
+        "{ops:?}"
+    );
+
+    fixture.mock.clear(&path_a);
+    let cooldown_end = limited_at + Duration::from_secs(RETRY_AFTER_SECS);
+    if let Some(left) = cooldown_end.checked_duration_since(Instant::now()) {
+        sleep(left + Duration::from_millis(500));
+    }
+    for id in [FIXTURE_PLAYLIST_A, FIXTURE_PLAYLIST_B] {
+        let recovered = unfollow(id);
+        assert!(
+            recovered.status.success(),
+            "unfollow {id} must recover after Retry-After: {}",
+            String::from_utf8_lossy(&recovered.stderr)
+        );
+        let receipt: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt:#}");
+    }
+    assert_eq!(fixture.mock.count("DELETE", &path_a), 2);
+    assert_eq!(fixture.mock.count("DELETE", &path_b), 1);
+    let ops = unfollow_ops(&fixture);
+    assert_eq!(
+        ops[3..]
+            .iter()
+            .map(|(uri, status, _)| (uri.as_str(), status.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(a_uri.as_str(), "succeeded"), (b_uri.as_str(), "succeeded")]
+    );
+
+    let log = fixture.daemon_log();
+    assert!(
+        log.contains("Spotify request skipped during rate-limit cooldown")
+            && log.contains(&format!("DELETE /playlists/{FIXTURE_PLAYLIST_B}/followers")),
+        "daemon log must record the skipped second-playlist delete"
+    );
+    assert!(!log.contains(FIXTURE_BEARER));
 }

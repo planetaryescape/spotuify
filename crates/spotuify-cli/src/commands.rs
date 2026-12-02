@@ -2508,10 +2508,13 @@ async fn ipc_playlist_unfollow(
         confirm_playlist_unfollow(&resolved)?;
     }
     print_mutation(
-        daemon_request(Request::PlaylistUnfollow {
-            playlist: resolved.id.clone(),
-            provider: router.request_provider(),
-        })
+        daemon_request_finalized(
+            Request::PlaylistUnfollow {
+                playlist: resolved.id.clone(),
+                provider: router.request_provider(),
+            },
+            router.daemon_dedupes_mutations(),
+        )
         .await?,
         format,
     )
