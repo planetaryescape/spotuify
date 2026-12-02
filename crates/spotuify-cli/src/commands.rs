@@ -2402,11 +2402,14 @@ pub async fn ipc_playlist(command: crate::PlaylistCommand) -> Result<()> {
                 .await?;
             router.require_resolved_capability(&playlist.id, ResourceCapability::PlaylistAdd)?;
             print_mutation(
-                daemon_request(Request::PlaylistAddItems {
-                    playlist: playlist.id,
-                    uris: vec![item_uri],
-                    provider: router.request_provider(),
-                })
+                daemon_request_finalized(
+                    Request::PlaylistAddItems {
+                        playlist: playlist.id,
+                        uris: vec![item_uri],
+                        provider: router.request_provider(),
+                    },
+                    router.daemon_dedupes_mutations(),
+                )
                 .await?,
                 format,
             )
@@ -3499,9 +3502,19 @@ async fn ipc_queue_add(
             }
             let mut errors = Vec::new();
             let mut succeeded = 0;
+            let mut pending = 0;
             for uri in &selection.uris {
                 match queue_request(Request::QueueAdd { uri: uri.clone() }).await {
-                    Ok(ResponseData::Mutation { .. }) => succeeded += 1,
+                    Ok(ResponseData::Mutation { receipt }) => match receipt.status {
+                        Some(spotuify_protocol::ReceiptStatus::Confirmed) => succeeded += 1,
+                        Some(spotuify_protocol::ReceiptStatus::Failed) => {
+                            errors.push(output::MutationOutputError {
+                                uri: uri.clone(),
+                                error: receipt.message,
+                            })
+                        }
+                        Some(spotuify_protocol::ReceiptStatus::Pending) | None => pending += 1,
+                    },
                     Ok(_) => errors.push(output::MutationOutputError {
                         uri: uri.clone(),
                         error: "unexpected response from daemon".to_string(),
@@ -3523,16 +3536,18 @@ async fn ipc_queue_add(
                 requested: selection.uris.len(),
                 succeeded,
                 failed,
+                pending,
                 uris: selection.uris,
                 positions: Vec::new(),
                 errors,
-                message: format!("Queued {succeeded} item(s)"),
+                message: queue_add_message(succeeded, pending),
             };
             output::print_mutation_output(&receipt, format)?;
             if receipt.failed > 0 {
                 anyhow::bail!(
-                    "partial mutation failure: queued {}, failed {}",
+                    "partial mutation failure: queued {}, pending {}, failed {}",
                     receipt.succeeded,
+                    receipt.pending,
                     receipt.failed
                 );
             }
@@ -3592,20 +3607,22 @@ async fn ipc_playlist_add(
         confirm_playlist_add(&playlist, &selection.uris)?;
     }
 
-    match daemon_request(Request::PlaylistAddItems {
+    let request = Request::PlaylistAddItems {
         playlist: playlist.id.clone(),
         uris: selection.uris.clone(),
         provider: router.request_provider(),
-    })
-    .await?
-    {
-        ResponseData::Mutation { .. } => output::print_mutation_output(
-            &playlist_add_receipt(
-                &playlist,
-                &selection.uris,
-                false,
-                selection.uris.len(),
-                Vec::new(),
+    };
+    match daemon_request_finalized(request, router.daemon_dedupes_mutations()).await? {
+        ResponseData::Mutation { receipt } => output::print_mutation_output(
+            &settle_playlist_items_receipt(
+                playlist_add_receipt(
+                    &playlist,
+                    &selection.uris,
+                    false,
+                    selection.uris.len(),
+                    Vec::new(),
+                ),
+                &receipt,
             ),
             format,
         ),
@@ -3664,20 +3681,22 @@ async fn ipc_playlist_remove(
         confirm_playlist_remove(&playlist, &selection.uris)?;
     }
 
-    match daemon_request(Request::PlaylistRemoveItems {
+    let request = Request::PlaylistRemoveItems {
         playlist: playlist.id.clone(),
         uris: selection.uris.clone(),
         provider: router.request_provider(),
-    })
-    .await?
-    {
-        ResponseData::Mutation { .. } => output::print_mutation_output(
-            &playlist_remove_receipt(
-                &playlist,
-                &selection.uris,
-                false,
-                selection.uris.len(),
-                Vec::new(),
+    };
+    match daemon_request_finalized(request, router.daemon_dedupes_mutations()).await? {
+        ResponseData::Mutation { receipt } => output::print_mutation_output(
+            &settle_playlist_items_receipt(
+                playlist_remove_receipt(
+                    &playlist,
+                    &selection.uris,
+                    false,
+                    selection.uris.len(),
+                    Vec::new(),
+                ),
+                &receipt,
             ),
             format,
         ),
@@ -3865,6 +3884,51 @@ fn playlist_bare_id(id: &str) -> String {
     ResourceUri::parse(id).map_or_else(|_| id.to_string(), |uri| uri.bare_id().to_string())
 }
 
+fn queue_add_message(succeeded: usize, pending: usize) -> String {
+    match (succeeded, pending) {
+        (succeeded, 0) => format!("Queued {succeeded} item(s)"),
+        (0, pending) => format!(
+            "Sent {pending} item(s) to the queue; not confirmed yet (use --wait to confirm)"
+        ),
+        (succeeded, pending) => format!(
+            "Queued {succeeded} item(s); {pending} more not confirmed yet (use --wait to confirm)"
+        ),
+    }
+}
+
+fn settle_playlist_items_receipt(
+    mut output: output::MutationOutput,
+    receipt: &spotuify_protocol::CommandReceipt,
+) -> output::MutationOutput {
+    match receipt.status {
+        Some(spotuify_protocol::ReceiptStatus::Confirmed) => {}
+        Some(spotuify_protocol::ReceiptStatus::Failed) => {
+            output.ok = false;
+            output.succeeded = 0;
+            output.failed = output.requested;
+            output.errors = output
+                .uris
+                .iter()
+                .map(|uri| output::MutationOutputError {
+                    uri: uri.clone(),
+                    error: receipt.message.clone(),
+                })
+                .collect();
+            output.message = receipt.message.clone();
+        }
+        Some(spotuify_protocol::ReceiptStatus::Pending) | None => {
+            output.succeeded = 0;
+            output.pending = output.requested;
+            output.message = format!(
+                "Sent {} item(s) to {}; the daemon did not confirm the write",
+                output.requested,
+                output.playlist_name.as_deref().unwrap_or("the playlist")
+            );
+        }
+    }
+    output
+}
+
 fn playlist_add_receipt(
     playlist: &Playlist,
     uris: &[String],
@@ -3888,6 +3952,7 @@ fn playlist_add_receipt(
         requested: uris.len(),
         succeeded,
         failed,
+        pending: 0,
         uris: uris.to_vec(),
         positions: Vec::new(),
         errors,
@@ -3918,6 +3983,7 @@ fn playlist_remove_receipt(
         requested: uris.len(),
         succeeded,
         failed,
+        pending: 0,
         uris: uris.to_vec(),
         positions: Vec::new(),
         errors,
@@ -5721,6 +5787,236 @@ mod tests {
             *observed.lock().unwrap(),
             ["create-preview", "add-preview", "remove-preview"]
         );
+    }
+
+    fn receipt_with_status(
+        action: &str,
+        message: &str,
+        status: Option<spotuify_protocol::ReceiptStatus>,
+    ) -> spotuify_protocol::CommandReceipt {
+        spotuify_protocol::CommandReceipt {
+            ok: status != Some(spotuify_protocol::ReceiptStatus::Failed),
+            action: action.to_string(),
+            message: message.to_string(),
+            receipt_id: None,
+            mutation_id: None,
+            status,
+            error: None,
+            replayed: false,
+        }
+    }
+
+    fn install_playlist_items_daemon(
+        terminal: Option<spotuify_protocol::ReceiptStatus>,
+    ) -> TestDaemonGuard {
+        let catalog = routed_catalog(
+            ProviderCaps::default(),
+            ProviderCaps {
+                playlists: spotuify_core::PlaylistCaps {
+                    list: true,
+                    item_read: true,
+                    add: true,
+                    remove: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        install_test_daemon(move |request| match request {
+            Request::ProvidersList => Ok(ResponseData::ProviderList {
+                default_provider: catalog.default_provider.clone(),
+                providers: catalog.providers.clone(),
+            }),
+            Request::PlaylistsList {
+                provider: Some(provider),
+            } if provider.as_str() == "owner" => Ok(ResponseData::Playlists {
+                playlists: vec![exact_removal_playlist(1)],
+            }),
+            Request::PlaylistAddItems { .. } => Ok(ResponseData::Mutation {
+                receipt: receipt_with_status("playlist-add", "provider version conflict", terminal),
+            }),
+            Request::PlaylistRemoveItems { .. } => Ok(ResponseData::Mutation {
+                receipt: receipt_with_status(
+                    "playlist-remove",
+                    "provider version conflict",
+                    terminal,
+                ),
+            }),
+            request => panic!("unexpected playlist request: {request:?}"),
+        })
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn playlist_add_and_remove_fail_when_the_provider_rejects_the_write() {
+        let _serial = TEST_DAEMON_SERIAL.lock().await;
+        let _daemon = install_playlist_items_daemon(Some(spotuify_protocol::ReceiptStatus::Failed));
+        let add = ipc_playlist_add(
+            "owner:playlist:focus",
+            vec!["owner:track:one".to_string()],
+            None,
+            false,
+            true,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect_err("a rejected add must not report success");
+        assert!(add.to_string().contains("provider version conflict"));
+        let remove = ipc_playlist_remove(
+            "owner:playlist:focus",
+            vec!["owner:track:one".to_string()],
+            None,
+            false,
+            true,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect_err("a rejected remove must not report success");
+        assert!(remove.to_string().contains("provider version conflict"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn playlist_add_and_remove_succeed_on_a_confirmed_write() {
+        let _serial = TEST_DAEMON_SERIAL.lock().await;
+        let _daemon =
+            install_playlist_items_daemon(Some(spotuify_protocol::ReceiptStatus::Confirmed));
+        for remove in [false, true] {
+            let uris = vec!["owner:track:one".to_string()];
+            let result = if remove {
+                ipc_playlist_remove(
+                    "owner:playlist:focus",
+                    uris,
+                    None,
+                    false,
+                    true,
+                    None,
+                    OutputFormat::Json,
+                )
+                .await
+            } else {
+                ipc_playlist_add(
+                    "owner:playlist:focus",
+                    uris,
+                    None,
+                    false,
+                    true,
+                    None,
+                    OutputFormat::Json,
+                )
+                .await
+            };
+            result.expect("a confirmed write succeeds");
+        }
+    }
+
+    #[test]
+    fn playlist_item_receipts_count_only_confirmed_writes() {
+        let playlist = exact_removal_playlist(1);
+        let uris = vec!["owner:track:one".to_string(), "owner:track:two".to_string()];
+        let build = || playlist_add_receipt(&playlist, &uris, false, uris.len(), Vec::new());
+
+        let confirmed = settle_playlist_items_receipt(
+            build(),
+            &receipt_with_status(
+                "playlist-add",
+                "ok",
+                Some(spotuify_protocol::ReceiptStatus::Confirmed),
+            ),
+        );
+        assert!(confirmed.ok);
+        assert_eq!(
+            (confirmed.succeeded, confirmed.pending, confirmed.failed),
+            (2, 0, 0)
+        );
+
+        for status in [Some(spotuify_protocol::ReceiptStatus::Pending), None] {
+            let pending = settle_playlist_items_receipt(
+                build(),
+                &receipt_with_status("playlist-add", "ok", status),
+            );
+            assert_eq!(
+                (pending.succeeded, pending.pending, pending.failed),
+                (0, 2, 0)
+            );
+            assert!(pending.message.contains("did not confirm"));
+        }
+
+        let failed = settle_playlist_items_receipt(
+            build(),
+            &receipt_with_status(
+                "playlist-add",
+                "provider resource not found",
+                Some(spotuify_protocol::ReceiptStatus::Failed),
+            ),
+        );
+        assert!(!failed.ok);
+        assert_eq!((failed.succeeded, failed.pending, failed.failed), (0, 0, 2));
+        assert_eq!(failed.errors.len(), 2);
+    }
+
+    #[test]
+    fn queue_add_message_separates_confirmed_from_pending() {
+        assert_eq!(queue_add_message(2, 0), "Queued 2 item(s)");
+        assert!(queue_add_message(0, 2).contains("not confirmed"));
+        assert!(!queue_add_message(0, 2).starts_with("Queued"));
+        assert!(queue_add_message(1, 1).contains("1 more not confirmed"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queue_add_without_wait_fails_on_a_failed_acknowledgement() {
+        let _serial = TEST_DAEMON_SERIAL.lock().await;
+        let catalog = single_provider_catalog(ProviderCaps {
+            transport: Some(TransportCaps {
+                queue_add: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let _daemon = install_test_daemon(move |request| match request {
+            Request::ProvidersList => Ok(ResponseData::ProviderList {
+                default_provider: catalog.default_provider.clone(),
+                providers: catalog.providers.clone(),
+            }),
+            Request::QueueAdd { uri } => Ok(ResponseData::Mutation {
+                receipt: receipt_with_status(
+                    "queue",
+                    "provider resource not found",
+                    if uri.ends_with("missing") {
+                        Some(spotuify_protocol::ReceiptStatus::Failed)
+                    } else {
+                        Some(spotuify_protocol::ReceiptStatus::Pending)
+                    },
+                ),
+            }),
+            request => panic!("unexpected queue request: {request:?}"),
+        });
+        ipc_queue_add(
+            vec!["music:track:one".to_string()],
+            None,
+            None,
+            false,
+            false,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect("a pending acknowledgement is not a failure");
+        let error = ipc_queue_add(
+            vec![
+                "music:track:one".to_string(),
+                "music:track:missing".to_string(),
+            ],
+            None,
+            None,
+            false,
+            false,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect_err("a failed acknowledgement must fail the command");
+        assert!(error.to_string().contains("pending 1, failed 1"));
     }
 
     #[tokio::test(flavor = "current_thread")]

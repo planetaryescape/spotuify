@@ -1719,3 +1719,19 @@ Keep first-party-only setups unchanged. Keep other playlist and library writes
 on their existing routes until their own evidence supports a change.
 Use the same route choice for bearer refresh and persisted cooldown keys.
 Do not retry through another credential after a permission or rate-limit error.
+
+### D-056: CLI mutation receipts count only confirmed writes (2026-12-02)
+
+`playlist add`, `playlist add-current` and `playlist remove` wait for the
+daemon's terminal result, the same as `playlist remove-at` and
+`playlist create`. A provider rejection exits non-zero. Before this change the
+CLI printed `ok: true` and `succeeded: N` from the optimistic acknowledgement,
+so a rejected write looked like a success.
+
+Per-URI `queue add` stays fast by default. It counts an item as `succeeded`
+only when the daemon has confirmed it. An item that is only accepted counts as
+`pending`, and the message says to use `--wait`. A `pending` count is not a
+failure and exits 0.
+
+Keep the provider version precondition on playlist writes. A concurrent write
+that loses the version check is now reported as a failure.

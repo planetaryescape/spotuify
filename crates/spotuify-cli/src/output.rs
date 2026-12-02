@@ -41,12 +41,18 @@ pub struct MutationOutput {
     pub requested: usize,
     pub succeeded: usize,
     pub failed: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pending: usize,
     pub uris: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<MutationOutputError>,
     pub message: String,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2025,6 +2031,9 @@ pub fn write_mutation_output<W: Write>(
             }
             rows.push(("requested", receipt.requested.to_string()));
             rows.push(("succeeded", receipt.succeeded.to_string()));
+            if receipt.pending > 0 {
+                rows.push(("pending", receipt.pending.to_string()));
+            }
             if receipt.failed > 0 {
                 rows.push(("failed", receipt.failed.to_string()));
             }
@@ -3659,6 +3668,7 @@ mod tests {
             requested: 2,
             succeeded: 0,
             failed: 0,
+            pending: 0,
             uris: vec!["spotify:track:1".to_string(), "spotify:track:2".to_string()],
             positions: Vec::new(),
             errors: Vec::new(),
@@ -3689,6 +3699,7 @@ mod tests {
             requested: 2,
             succeeded: 0,
             failed: 0,
+            pending: 0,
             uris: vec!["spotify:track:duplicate".to_string(); 2],
             positions: vec![0, 4],
             errors: Vec::new(),
