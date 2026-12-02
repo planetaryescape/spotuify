@@ -520,7 +520,8 @@ fn fake_daemon_accepts_batch_ids_for_queue_and_playlist_preview() {
     assert_eq!(queue["ok"].as_bool(), Some(true));
     assert_eq!(queue["action"].as_str(), Some("queue"));
     assert_eq!(queue["requested"].as_u64(), Some(2));
-    assert_eq!(queue["succeeded"].as_u64(), Some(2));
+    assert_eq!(queue["succeeded"].as_u64(), Some(0));
+    assert_eq!(queue["pending"].as_u64(), Some(2));
     assert_eq!(
         queue["uris"][0].as_str(),
         Some("spotify:track:never-too-much")
