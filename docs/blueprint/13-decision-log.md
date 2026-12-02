@@ -1744,3 +1744,18 @@ succeeded.
 
 Keep the provider version precondition on playlist writes. A concurrent write
 that loses the version check is now reported as a failure.
+
+### D-057: Bug-report exports share one redactor and never overwrite a file (2026-12-02)
+
+`spotuify bug-report` passes logs, operations, doctor output and config through
+the shared secret redactor. JSON records are redacted value by value, so they
+stay parseable. A bare hyphenated UUID, also as the value of an `id` or `*_id`
+field, stays readable so a report can still correlate operations with receipts
+and log lines. A UUID under a secret label is still redacted.
+
+Other long path-like or token-like text is redacted, including some file paths.
+Short secrets without a recognised label are not detected, so users must still
+inspect a report before sharing it.
+
+The archive is created with mode 0600 on Unix. An existing output path is an
+error, because truncating a file would keep its old permissions.
