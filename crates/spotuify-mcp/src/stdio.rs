@@ -9,6 +9,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use crate::{server::handle_request, RpcError, RpcRequest, RpcResponse};
 
@@ -29,7 +30,8 @@ pub fn run() -> anyhow::Result<()> {
     // Background: stream daemon events and push resource-updated
     // notifications for subscribed URIs. Best-effort — reconnects if the
     // daemon isn't up yet, and stays silent when nothing is subscribed.
-    spawn_resource_push(out_tx.clone());
+    let shutdown = CancellationToken::new();
+    let resource_push = spawn_resource_push(out_tx.clone(), shutdown.clone());
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -66,16 +68,19 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
 
-    // stdin closed → drop our sender so the writer drains and exits.
+    shutdown.cancel();
+    let _ = resource_push.join();
     drop(out_tx);
     let _ = writer.join();
     Ok(())
 }
 
 /// Spawn the daemon-event → `notifications/resources/updated` pusher on
-/// its own runtime/thread. The detached thread lives for the process;
-/// `run()` returning on stdin EOF exits the process and reclaims it.
-fn spawn_resource_push(out_tx: mpsc::Sender<String>) {
+/// its own runtime/thread.
+fn spawn_resource_push(
+    out_tx: mpsc::Sender<String>,
+    shutdown: CancellationToken,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -83,7 +88,7 @@ fn spawn_resource_push(out_tx: mpsc::Sender<String>) {
         else {
             return;
         };
-        rt.block_on(async move {
+        rt.block_on(shutdown.run_until_cancelled(async move {
             loop {
                 if let Ok(mut client) = spotuify_protocol::ipc_client::IpcClient::connect().await {
                     while let Ok(event) = client.next_event().await {
@@ -95,8 +100,8 @@ fn spawn_resource_push(out_tx: mpsc::Sender<String>) {
                 // Daemon down or stream dropped — back off and retry.
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             }
-        });
-    });
+        }));
+    })
 }
 
 /// Map an event to the subscribed resource URIs it invalidates and push
