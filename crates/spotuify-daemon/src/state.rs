@@ -3946,6 +3946,13 @@ impl DaemonState {
     }
 
     pub(crate) fn prewarm_next_audio(&self, uri: &str) {
+        if !self.is_we_are_active() {
+            tracing::trace!(
+                uri,
+                "audio prewarm skipped: embedded device is not the active device"
+            );
+            return;
+        }
         if let Err(err) = self.player_warm_tx.try_send(PlayerWarmCommand::PreloadUri {
             uri: uri.to_string(),
         }) {
@@ -4989,6 +4996,10 @@ fn spawn_player_actor(
                             let Some(player) = player.as_mut() else {
                                 continue;
                             };
+                            if !player.is_connected().await {
+                                tracing::trace!(uri, "audio prewarm skipped: embedded session is down");
+                                continue;
+                            }
                             let result = match player_resource_uri(&uri) {
                                 Ok(uri) => player.preload_uri(&uri).await,
                                 Err(error) => Err(error),
@@ -8980,12 +8991,141 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         assert_eq!(&event_provider, provider.id());
         assert_eq!(reason, "resume policy denial");
 
+        state.set_we_are_active(true);
         state.prewarm_next_audio(&track_uri);
         let (event_provider, reason) = recv_provider_policy(&mut rx).await;
         assert_eq!(&event_provider, provider.id());
         assert_eq!(reason, "preload policy denial");
 
         shutdown_state(state).await;
+        drop(env);
+    }
+
+    #[tokio::test]
+    async fn audio_prewarm_skips_inactive_or_dead_session_until_recovery() {
+        use spotuify_player::backends::mock::RecordedCall;
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let env = TestEnv::new();
+        let provider = Arc::new(FakeProvider::isolated("prewarm-gate").unwrap());
+        let (backend, events) =
+            spotuify_player::backends::mock::MockPlayerBackend::new_for_provider(
+                provider.id().clone(),
+                provider.uri_scheme().clone(),
+            );
+        let calls = backend.call_log();
+        let runtime = ProviderRuntime::with_player(
+            provider.clone(),
+            None,
+            ProviderPlayer::new(Box::new(backend), events),
+            TransportRecovery::RemoteOnly,
+        )
+        .unwrap();
+        let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
+        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        state.providers().await.expect("install custom player");
+        let worker = state
+            .start_queue_warm_scheduler()
+            .expect("queue warm worker");
+        let track_uri = format!("{}:track:next", provider.uri_scheme());
+        let preloads = || {
+            calls
+                .snapshot()
+                .into_iter()
+                .filter(|call| matches!(call, RecordedCall::PreloadUri(_)))
+                .count()
+        };
+        let metadata_lookups = || async {
+            provider
+                .observed_requests()
+                .await
+                .into_iter()
+                .filter(|request| request.operation == "media_item")
+                .count()
+        };
+
+        let drain_warms = || async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while state.player_warm_tx.capacity() < state.player_warm_tx.max_capacity() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("player actor must drain prewarms");
+        };
+        let register = || async {
+            let (resp, response) = oneshot::channel();
+            state
+                .player_tx
+                .send(PlayerCommand::RegisterDevice {
+                    name: "prewarm-device".to_string(),
+                    resp,
+                })
+                .await
+                .expect("dispatch register");
+            response
+                .await
+                .expect("register response")
+                .expect("register device");
+        };
+
+        assert!(!state.is_we_are_active());
+        state.warm_queue_uris(vec![track_uri.clone()]);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while metadata_lookups().await == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("metadata warming must run while audio prewarm is gated");
+
+        register().await;
+        for _ in 0..3 {
+            state.prewarm_next_audio(&track_uri);
+        }
+        drain_warms().await;
+        assert_eq!(
+            preloads(),
+            0,
+            "a live session that is not the active device must not prewarm audio"
+        );
+
+        let (resp, response) = oneshot::channel();
+        state
+            .player_tx
+            .send(PlayerCommand::DropSession { resp })
+            .await
+            .expect("dispatch drop");
+        response
+            .await
+            .expect("drop response")
+            .expect("drop session");
+        state.set_we_are_active(true);
+        for _ in 0..3 {
+            state.prewarm_next_audio(&track_uri);
+        }
+        drain_warms().await;
+        assert_eq!(
+            preloads(),
+            0,
+            "repeated polls against a dead session must not reach the backend"
+        );
+
+        register().await;
+        state.prewarm_next_audio(&track_uri);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while preloads() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("recovered active session must prewarm audio");
+        assert_eq!(preloads(), 1);
+
+        state.request_shutdown();
+        let _ = tokio::time::timeout(Duration::from_secs(2), worker).await;
+        state.shutdown_search().await;
+        state.shutdown_player().await;
         drop(env);
     }
 
