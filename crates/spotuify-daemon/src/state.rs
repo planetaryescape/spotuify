@@ -9069,64 +9069,73 @@ redirect_uri = "http://127.0.0.1:8888/callback"
                 .expect("register device");
         };
 
-        assert!(!state.is_we_are_active());
-        state.warm_queue_uris(vec![track_uri.clone()]);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while metadata_lookups().await == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("metadata warming must run while audio prewarm is gated");
+        use futures::FutureExt;
 
-        register().await;
-        for _ in 0..3 {
-            state.prewarm_next_audio(&track_uri);
-        }
-        drain_warms().await;
-        assert_eq!(
-            preloads(),
-            0,
-            "a live session that is not the active device must not prewarm audio"
-        );
-
-        let (resp, response) = oneshot::channel();
-        state
-            .player_tx
-            .send(PlayerCommand::DropSession { resp })
+        let result = std::panic::AssertUnwindSafe(async {
+            assert!(!state.is_we_are_active());
+            state.warm_queue_uris(vec![track_uri.clone()]);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while metadata_lookups().await == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
             .await
-            .expect("dispatch drop");
-        response
-            .await
-            .expect("drop response")
-            .expect("drop session");
-        state.set_we_are_active(true);
-        for _ in 0..3 {
-            state.prewarm_next_audio(&track_uri);
-        }
-        drain_warms().await;
-        assert_eq!(
-            preloads(),
-            0,
-            "repeated polls against a dead session must not reach the backend"
-        );
+            .expect("metadata warming must run while audio prewarm is gated");
 
-        register().await;
-        state.prewarm_next_audio(&track_uri);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while preloads() == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+            register().await;
+            for _ in 0..3 {
+                state.prewarm_next_audio(&track_uri);
             }
+            drain_warms().await;
+            assert_eq!(
+                preloads(),
+                0,
+                "a live session that is not the active device must not prewarm audio"
+            );
+
+            let (resp, response) = oneshot::channel();
+            state
+                .player_tx
+                .send(PlayerCommand::DropSession { resp })
+                .await
+                .expect("dispatch drop");
+            response
+                .await
+                .expect("drop response")
+                .expect("drop session");
+            state.set_we_are_active(true);
+            for _ in 0..3 {
+                state.prewarm_next_audio(&track_uri);
+            }
+            drain_warms().await;
+            assert_eq!(
+                preloads(),
+                0,
+                "repeated polls against a dead session must not reach the backend"
+            );
+
+            register().await;
+            state.prewarm_next_audio(&track_uri);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while preloads() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("recovered active session must prewarm audio");
+            assert_eq!(preloads(), 1);
         })
-        .await
-        .expect("recovered active session must prewarm audio");
-        assert_eq!(preloads(), 1);
+        .catch_unwind()
+        .await;
 
         state.request_shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(2), worker).await;
         state.shutdown_search().await;
         state.shutdown_player().await;
         drop(env);
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     #[tokio::test]
