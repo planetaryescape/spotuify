@@ -308,7 +308,7 @@ pub enum TargetClaim {
 pub enum ProviderError {
     #[error("provider operation `{operation}` is unsupported")]
     Unsupported { operation: String },
-    #[error("provider rate limited the request")]
+    #[error("provider rate limited the request{}", rate_limit_retry_hint(*retry_after))]
     RateLimited {
         scope: Option<String>,
         retry_after: Option<Duration>,
@@ -373,6 +373,16 @@ impl ProviderError {
             self,
             Self::AuthRequired | Self::AuthExpired | Self::AuthRevoked
         )
+    }
+}
+
+fn rate_limit_retry_hint(retry_after: Option<Duration>) -> String {
+    match retry_after {
+        Some(delay) if !delay.is_zero() => {
+            let secs = delay.as_millis().div_ceil(1000);
+            format!("; retry in {secs}s")
+        }
+        _ => String::new(),
     }
 }
 
@@ -1257,5 +1267,25 @@ mod tests {
         );
         assert!(!provider.playlist_version_changed(Some("v1"), Some("v1")));
         assert!(provider.playlist_version_changed(Some("v1"), Some("v2")));
+    }
+
+    #[test]
+    fn rate_limited_error_states_when_to_retry() {
+        let limited = |retry_after| ProviderError::RateLimited {
+            scope: Some("GET /search".to_string()),
+            retry_after,
+        };
+        assert_eq!(
+            limited(Some(Duration::from_millis(7_200))).to_string(),
+            "provider rate limited the request; retry in 8s"
+        );
+        assert_eq!(
+            limited(None).to_string(),
+            "provider rate limited the request"
+        );
+        assert_eq!(
+            limited(Some(Duration::ZERO)).to_string(),
+            "provider rate limited the request"
+        );
     }
 }
