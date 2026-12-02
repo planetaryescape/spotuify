@@ -457,6 +457,70 @@ pub(crate) fn fake_spotify_provider() -> Result<FakeProvider> {
     ))
 }
 
+const FAKE_SPOTIFY_API_BASE_ENV: &str = "SPOTUIFY_FAKE_SPOTIFY_API_BASE";
+
+const FAKE_SPOTIFY_FIXTURE_BEARER: &str = "spotuify-fixture-bearer";
+
+struct FixtureBearer;
+
+#[allow(
+    clippy::double_must_use,
+    reason = "Rust 1.99: async-trait injects must_use on its boxed futures"
+)]
+#[async_trait::async_trait]
+impl WebApiBearerProvider for FixtureBearer {
+    async fn bearer(&self, _force_refresh: bool) -> spotuify_spotify::SpotifyResult<String> {
+        Ok(FAKE_SPOTIFY_FIXTURE_BEARER.to_string())
+    }
+}
+
+fn fake_spotify_api_base() -> Result<Option<String>> {
+    let Some(raw) = std::env::var_os(FAKE_SPOTIFY_API_BASE_ENV) else {
+        return Ok(None);
+    };
+    let raw = raw
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("{FAKE_SPOTIFY_API_BASE_ENV} must be valid UTF-8"))?;
+    validate_fake_spotify_api_base(&raw).map(Some)
+}
+
+fn validate_fake_spotify_api_base(raw: &str) -> Result<String> {
+    let parsed = url::Url::parse(raw)
+        .with_context(|| format!("{FAKE_SPOTIFY_API_BASE_ENV} is not a valid URL"))?;
+    anyhow::ensure!(
+        parsed.scheme() == "http",
+        "{FAKE_SPOTIFY_API_BASE_ENV} must use http:// on a loopback address"
+    );
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "{FAKE_SPOTIFY_API_BASE_ENV} must not embed credentials"
+    );
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    anyhow::ensure!(
+        loopback,
+        "{FAKE_SPOTIFY_API_BASE_ENV} must point at a loopback address, got `{}`",
+        parsed.host_str().unwrap_or_default()
+    );
+    Ok(raw.trim_end_matches('/').to_string())
+}
+
+fn mock_player_facets(provider_id: &ProviderId, scheme: UriScheme) -> LocalFacets {
+    let (backend, events) = spotuify_player::backends::mock::MockPlayerBackend::new_for_provider(
+        provider_id.clone(),
+        scheme,
+    );
+    LocalFacets {
+        extras: None,
+        session_bearer: None,
+        player: ProviderPlayerSlot::new(ProviderPlayer::new(Box::new(backend), events)),
+    }
+}
+
 impl ProviderFactory {
     pub fn new() -> Result<Self> {
         let rate_limiter =
@@ -636,6 +700,11 @@ impl ProviderFactory {
             // always meant "simulate Spotify", not "select the standalone
             // fake namespace". Preserve Spotify identity/URIs while using
             // the deterministic fake implementation underneath.
+            if let Some(api_base) = fake_spotify_api_base()? {
+                return self
+                    .fake_spotify_api_registry(api_base, inputs.schema_compat_reporter.clone())
+                    .await;
+            }
             let fake = Arc::new(fake_spotify_provider()?);
             let local = self.local_facets_or_try_insert(fake.id(), || {
                 let (backend, events) =
@@ -778,6 +847,49 @@ impl ProviderFactory {
             registry,
             auth: auth.context("default provider was not constructed")?,
             session_bearer,
+        })
+    }
+
+    async fn fake_spotify_api_registry(
+        &self,
+        api_base: String,
+        schema_compat_reporter: Arc<dyn SchemaCompatReporter>,
+    ) -> Result<ProviderBuildOutcome> {
+        let provider_id =
+            ProviderId::new("spotify").expect("built-in Spotify provider id is valid");
+        let config_path = spotuify_spotify::config::config_path()
+            .context("failed to resolve fixture config path")?;
+        let mut client = SpotifyClient::new_with_rate_limiter(
+            spotuify_spotify::config::first_party_auth_config(config_path),
+            self.rate_limiter.clone(),
+        )
+        .with_provider_id(provider_id.clone())
+        .with_api_base_for_tests(api_base.clone())
+        .with_bearer_provider(Arc::new(FixtureBearer))
+        .with_schema_compat_reporter(schema_compat_reporter);
+        match AnalyticsStore::open_default().await {
+            Ok(store) => client = client.with_analytics(Arc::new(store), AnalyticsSource::Daemon),
+            Err(err) => tracing::warn!(error = %err, "analytics store unavailable"),
+        }
+        tracing::warn!(
+            api_base = %api_base,
+            "Spotify adapter is using a loopback API fixture"
+        );
+        let local = self.local_facets_or_try_insert(&provider_id, || {
+            Ok(mock_player_facets(&provider_id, UriScheme::Spotify))
+        })?;
+        let runtime = ProviderRuntime::with_player_slot(
+            Arc::new(client),
+            local.extras,
+            local.player,
+            TransportRecovery::RemoteOnly,
+        )
+        .context("fixture Spotify provider failed registry validation")?;
+        Ok(ProviderBuildOutcome {
+            registry: ProviderRegistry::new(provider_id, [runtime])
+                .context("invalid fixture provider registry")?,
+            auth: ProviderAuthOutcome::NotRequired,
+            session_bearer: None,
         })
     }
 
@@ -1380,5 +1492,38 @@ dataset = "empty"
             b"shared"
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn fake_spotify_api_base_accepts_only_plain_loopback_http() {
+        for accepted in [
+            "http://127.0.0.1:4100/v1",
+            "http://127.0.0.1:4100/v1/",
+            "http://[::1]:4100/v1",
+            "http://localhost:4100/v1",
+        ] {
+            assert!(
+                validate_fake_spotify_api_base(accepted).is_ok(),
+                "{accepted} should be accepted"
+            );
+        }
+        assert_eq!(
+            validate_fake_spotify_api_base("http://127.0.0.1:4100/v1/")
+                .expect("loopback base is accepted"),
+            "http://127.0.0.1:4100/v1"
+        );
+        for rejected in [
+            "https://api.spotify.com/v1",
+            "http://api.spotify.com/v1",
+            "http://10.0.0.5:4100/v1",
+            "https://127.0.0.1:4100/v1",
+            "http://user:secret@127.0.0.1:4100/v1",
+            "not a url",
+        ] {
+            assert!(
+                validate_fake_spotify_api_base(rejected).is_err(),
+                "{rejected} should be rejected"
+            );
+        }
     }
 }

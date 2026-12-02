@@ -360,6 +360,7 @@ impl RateLimitedClient {
                 scope = endpoint_scope,
                 cooldown_scope,
                 status,
+                retry_after = retry_after.as_deref().unwrap_or("absent"),
                 url = %full_url,
                 body = %body,
                 "Spotify request failed (rate_limit layer)"
@@ -382,6 +383,12 @@ impl RateLimitedClient {
                 RetryAction::Retry { delay } => {
                     if status == 429 {
                         self.record_rate_limit(cooldown_scope, now.timestamp_millis(), delay);
+                        tracing::warn!(
+                            scope = endpoint_scope,
+                            cooldown_scope,
+                            cooldown_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                            "Spotify rate-limit cooldown recorded"
+                        );
                         rate_limit_attempt += 1;
                         if rate_limit_attempt >= MAX_RATE_LIMIT_RETRIES
                             || delay > MAX_IN_REQUEST_RATE_LIMIT_SLEEP
@@ -435,6 +442,12 @@ impl RateLimitedClient {
         if wait_ms > 0 {
             let delay = Duration::from_millis(wait_ms as u64);
             if delay > MAX_IN_REQUEST_RATE_LIMIT_SLEEP {
+                tracing::info!(
+                    scope = endpoint_scope,
+                    cooldown_scope,
+                    remaining_ms = wait_ms,
+                    "Spotify request skipped during rate-limit cooldown"
+                );
                 return Err(SpotifyError::RateLimited {
                     retry_after: delay,
                     scope: endpoint_scope.to_string(),
