@@ -3465,11 +3465,17 @@ async fn ipc_queue_add(
             };
             let item = selection::media_item_at_index(items, &query, 1)?;
             router.require_resolved_capability(&item.uri, ResourceCapability::QueueAdd)?;
-            queue_request(Request::QueueAdd {
-                uri: item.uri.clone(),
-            })
-            .await?;
-            output::print_item_receipt("queue", &item, format)
+            let receipt = queue_acknowledgement(
+                queue_request(Request::QueueAdd {
+                    uri: item.uri.clone(),
+                })
+                .await?,
+            )?;
+            if receipt.status == Some(spotuify_protocol::ReceiptStatus::Confirmed) {
+                output::print_item_receipt("queue", &item, format)
+            } else {
+                output::print_pending_item_receipt("queue", &item, &queue_add_message(0, 1), format)
+            }
         }
         None => {
             let mut selection = selection.expect("selection resolved above for the no-search path");
@@ -3489,15 +3495,22 @@ async fn ipc_queue_add(
             }
             if many {
                 // One aggregate request + receipt + undo entry.
-                return match queue_request(Request::QueueAddMany {
-                    uris: selection.uris.clone(),
-                })
-                .await?
-                {
-                    ResponseData::Mutation { receipt } => {
-                        output::print_basic_receipt(&receipt.action, &receipt.message, format)
-                    }
-                    _ => unexpected_response(),
+                let receipt = queue_acknowledgement(
+                    queue_request(Request::QueueAddMany {
+                        uris: selection.uris.clone(),
+                    })
+                    .await?,
+                )?;
+                return if receipt.status == Some(spotuify_protocol::ReceiptStatus::Confirmed) {
+                    output::print_basic_receipt(&receipt.action, &receipt.message, format)
+                } else {
+                    let pending = selection.uris.len();
+                    output::print_pending_basic_receipt(
+                        &receipt.action,
+                        pending,
+                        &queue_add_message(0, pending),
+                        format,
+                    )
                 };
             }
             let mut errors = Vec::new();
@@ -3882,6 +3895,13 @@ async fn daemon_playlist_and_require(
 /// daemon) or already a bare id (legacy daemon).
 fn playlist_bare_id(id: &str) -> String {
     ResourceUri::parse(id).map_or_else(|_| id.to_string(), |uri| uri.bare_id().to_string())
+}
+
+fn queue_acknowledgement(data: ResponseData) -> Result<spotuify_protocol::CommandReceipt> {
+    match terminal_mutation_result(data)? {
+        ResponseData::Mutation { receipt } => Ok(receipt),
+        _ => unexpected_response(),
+    }
 }
 
 fn queue_add_message(succeeded: usize, pending: usize) -> String {
@@ -6017,6 +6037,84 @@ mod tests {
         .await
         .expect_err("a failed acknowledgement must fail the command");
         assert!(error.to_string().contains("pending 1, failed 1"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn queue_search_and_many_follow_the_acknowledged_status() {
+        use spotuify_protocol::ReceiptStatus;
+
+        let _serial = TEST_DAEMON_SERIAL.lock().await;
+        let catalog = single_provider_catalog(ProviderCaps {
+            transport: Some(TransportCaps {
+                queue_add: true,
+                ..Default::default()
+            }),
+            search: spotuify_core::SearchCaps {
+                remote: true,
+                kinds: vec![MediaKind::Track],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let status = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let handler_status = status.clone();
+        let _daemon = install_test_daemon(move |request| match request {
+            Request::ProvidersList => Ok(ResponseData::ProviderList {
+                default_provider: catalog.default_provider.clone(),
+                providers: catalog.providers.clone(),
+            }),
+            Request::Search { .. } => Ok(ResponseData::SearchResults {
+                items: vec![playlist_item("music:track:one")],
+            }),
+            Request::QueueAdd { .. } | Request::QueueAddMany { .. } => Ok(ResponseData::Mutation {
+                receipt: receipt_with_status(
+                    "queue",
+                    "queue partially applied (1 action(s) succeeded)",
+                    *handler_status.lock().unwrap(),
+                ),
+            }),
+            request => panic!("unexpected queue request: {request:?}"),
+        });
+        let search = || {
+            ipc_queue_add(
+                Vec::new(),
+                None,
+                Some("one".to_string()),
+                false,
+                false,
+                None,
+                OutputFormat::Json,
+            )
+        };
+        let many = || {
+            ipc_queue_add(
+                vec!["music:track:one".to_string(), "music:track:two".to_string()],
+                None,
+                None,
+                true,
+                false,
+                None,
+                OutputFormat::Json,
+            )
+        };
+
+        for accepted in [
+            Some(ReceiptStatus::Pending),
+            Some(ReceiptStatus::Confirmed),
+            None,
+        ] {
+            *status.lock().unwrap() = accepted;
+            search().await.expect("an accepted search add succeeds");
+            many().await.expect("an accepted batch add succeeds");
+        }
+
+        *status.lock().unwrap() = Some(ReceiptStatus::Failed);
+        for error in [
+            search().await.expect_err("a failed search add must fail"),
+            many().await.expect_err("a failed batch add must fail"),
+        ] {
+            assert!(error.to_string().contains("partially applied"), "{error:#}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

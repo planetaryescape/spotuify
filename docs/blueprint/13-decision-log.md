@@ -1733,5 +1733,14 @@ only when the daemon has confirmed it. An item that is only accepted counts as
 `pending`, and the message says to use `--wait`. A `pending` count is not a
 failure and exits 0.
 
+`queue add --search` and `queue add --many` follow the same rule. A confirmed
+add keeps its earlier output. A failed receipt exits non-zero with the daemon's
+error, with or without `--wait`. A pending receipt exits 0 and says that the add
+is not confirmed. JSON and JSONL add `pending` and `message`. Table output drops
+the success mark. CSV and ids columns do not change. `--search` writes the note
+to stderr in those two formats. With `--wait`, a batch that fails part way is one
+failed receipt. The daemon's message gives the number of actions that
+succeeded.
+
 Keep the provider version precondition on playlist writes. A concurrent write
 that loses the version check is now reported as a failure.
