@@ -339,7 +339,7 @@ impl SearchIndex {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory() -> Result<Self> {
         let schema = MusicSchema::build();
         let index = Index::create_in_ram(schema.schema.clone());

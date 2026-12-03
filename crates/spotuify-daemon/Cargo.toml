@@ -69,6 +69,7 @@ loopback-cpal = ["spotuify-audio/loopback-cpal"]
 
 [dev-dependencies]
 spotuify-player = { workspace = true, features = ["test-support"] }
+spotuify-search = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 

@@ -12547,7 +12547,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let response = dispatch(
             state.clone(),
             Request::DeviceTransfer {
@@ -12582,7 +12582,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let response = dispatch(
             state.clone(),
             Request::DeviceTransfer {
@@ -12701,7 +12701,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -12797,7 +12797,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             }
             let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
             let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-            let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+            let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
             assert_occurrence_validation_parity(
                 &state,
@@ -12830,7 +12830,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -12897,7 +12897,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -12931,7 +12931,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         state.shutdown_player().await;
         drop(state);
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
                 .await
                 .unwrap(),
         );
@@ -12962,7 +12962,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
                 .await
                 .unwrap(),
         );
@@ -13051,7 +13051,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         provider.set_drift_before_playlist_remove();
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let playlist = ResourceUri::parse("receipt-hostile:playlist:playlist-1").unwrap();
 
         let response = handle_request_with_source_and_mutation(
@@ -13112,7 +13112,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             provider.set_playlist_items_first_read_delay(Duration::from_secs(2));
             let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
             let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-            let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+            let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
             let item = occurrence("receipt-hostile:track:track-1", vec![0]);
             let request = if preview {
                 Request::PlaylistRemoveOccurrencesPreview {
@@ -13157,7 +13157,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -13418,7 +13418,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -13477,7 +13477,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let other = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), other.clone()))
+            DaemonState::new_with_ram_index(registry(provider.clone(), other.clone()))
                 .await
                 .unwrap(),
         );
@@ -13512,7 +13512,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -13596,7 +13596,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -13697,7 +13697,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
                 .await
                 .unwrap(),
         );
@@ -13870,7 +13870,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), selected))
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
                 .await
                 .unwrap(),
         );
@@ -14022,7 +14022,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
                 let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
                 let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
                 let state = Arc::new(
-                    DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+                    DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                         .await
                         .unwrap(),
                 );
@@ -14091,7 +14091,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -14175,7 +14175,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("replay-owner").unwrap());
         let other = Arc::new(FakeProvider::isolated("other-owner").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), other))
+            DaemonState::new_with_ram_index(registry(provider.clone(), other))
                 .await
                 .unwrap(),
         );
@@ -14227,7 +14227,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("unfollow-replay").unwrap());
         let other = Arc::new(FakeProvider::isolated("other-owner").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), other))
+            DaemonState::new_with_ram_index(registry(provider.clone(), other))
                 .await
                 .unwrap(),
         );
@@ -14272,7 +14272,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FailingPlaylistUnfollowProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mutation_id = MutationId::new_v7();
         let request = Request::PlaylistUnfollow {
             playlist: "failed-unfollow:playlist:playlist-1".to_string(),
@@ -14364,7 +14364,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("image-replay").unwrap());
         let other = Arc::new(FakeProvider::isolated("other-owner").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(provider.clone(), other))
+            DaemonState::new_with_ram_index(registry(provider.clone(), other))
                 .await
                 .unwrap(),
         );
@@ -14417,7 +14417,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mutation_id = MutationId::new_v7();
         let request = Request::PlaylistCreate {
             name: "Durable create".to_string(),
@@ -14610,7 +14610,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected.clone()))
                 .await
                 .unwrap(),
         );
@@ -14707,7 +14707,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let response = dispatch_with_mutation(
             state.clone(),
@@ -14736,7 +14736,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("context-a").unwrap());
         let foreign = Arc::new(FakeProvider::isolated("context-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), foreign.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), foreign.clone()))
                 .await
                 .unwrap(),
         );
@@ -14795,7 +14795,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         assert!(matches!(
@@ -14863,7 +14863,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         ));
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let music: Arc<dyn MusicProvider> = provider.clone();
         let transport: Arc<dyn spotuify_core::RemoteTransport> = provider.clone();
 
@@ -14903,7 +14903,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             ],
         )
         .unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let providers = spotuify_sync::SyncContext::sync_providers(state.as_ref())
             .await
@@ -14956,7 +14956,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         ));
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let spotify = ProviderId::new("spotify").unwrap();
         state.mark_auth_required(Some(&spotify)).await;
 
@@ -14991,7 +14991,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             FakeDataset::Standard,
         ));
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), custom.clone()))
+            DaemonState::new_with_ram_index(registry(default.clone(), custom.clone()))
                 .await
                 .unwrap(),
         );
@@ -15065,7 +15065,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("custom-default").unwrap());
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let spotify = ProviderId::new("spotify").unwrap();
 
         let error =
@@ -15107,7 +15107,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("default-owner").unwrap());
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let response = handle_request_with_source(
             state.clone(),
@@ -15135,7 +15135,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let long_query = "x".repeat(145);
 
         search_with_source(
@@ -15243,7 +15243,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         search_with_source(
             state.clone(),
@@ -15314,7 +15314,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let error = remote_search_and_cache(
             state.clone(),
@@ -15351,7 +15351,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let error = remote_search_and_cache(
             state.clone(),
@@ -15393,7 +15393,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         spawn_search_stream(
@@ -15452,7 +15452,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let response = handle_request_with_source(
             state.clone(),
@@ -15483,7 +15483,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         });
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         state
             .store()
             .cache_provider_search_results(
@@ -15548,7 +15548,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("recent-owner").unwrap());
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         spawn_recent_refresh(state.clone(), provider.id().clone());
@@ -15587,7 +15587,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         ));
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         spawn_recent_refresh(state.clone(), provider.id().clone());
@@ -15657,7 +15657,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(UnsupportedMutationProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let response = dispatch_with_mutation(
             state.clone(),
@@ -15687,7 +15687,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("radio-owner").unwrap());
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mutation_id = MutationId::new_v7();
         let request_json = serde_json::to_string(&Request::RadioStart {
             seed_uri: "radio-owner:track:seed".to_string(),
@@ -15766,7 +15766,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(FakeProvider::isolated("policy-persistence").unwrap());
         let runtime = ProviderRuntime::with_transport(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mutation_id = MutationId::new_v7();
         let request_json = serde_json::to_string(&Request::RadioStart {
             seed_uri: "policy-persistence:track:seed".to_string(),
@@ -15862,7 +15862,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
         let succeeded = ResourceUri::parse("receipt-hostile:track:track-1").unwrap();
         let failed = ResourceUri::parse("receipt-hostile:track:track-2").unwrap();
@@ -16036,7 +16036,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         provider.set_fault(RECEIPT_PARTIAL_ADD_ONLY);
         let error = dispatch_with_mutation(
@@ -16109,7 +16109,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         provider.set_fault(RECEIPT_PARTIAL_ADD_ONLY);
@@ -16205,7 +16205,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         provider.set_fault(RECEIPT_PARTIAL_ADD_ONLY);
@@ -16326,7 +16326,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
 
         provider.set_fault(RECEIPT_PARTIAL_ADD_ONLY);
@@ -16414,7 +16414,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         provider.set_fault(RECEIPT_PARTIAL_ADD_ONLY);
         provider.set_playlist_items_first_read_unavailable();
@@ -16486,7 +16486,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         provider.set_fault(RECEIPT_POPULATE_ROLLBACK_FAIL);
         let error = dispatch_with_mutation(
@@ -16547,7 +16547,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
 
         let playlist = ResourceUri::parse("receipt-hostile:playlist:playlist-1").unwrap();
         let first = ResourceUri::parse("receipt-hostile:track:track-1").unwrap();
@@ -16686,7 +16686,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let transport = FakeProvider::isolated("receipt-transport").unwrap();
         let item = spotuify_core::MediaItem {
             uri: "receipt-hostile:track:track-1".to_string(),
@@ -16734,7 +16734,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let mut events = state.event_tx.subscribe();
         let uri = ResourceUri::parse("receipt-hostile:track:track-1").unwrap();
         let provider_mutation_id = uuid::Uuid::now_v7();
@@ -16813,7 +16813,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let provider = Arc::new(HostileReceiptProvider::new());
         let runtime = ProviderRuntime::music_only(provider.clone()).unwrap();
         let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
         let request = Request::PlaylistCreate {
             name: "Malformed wire receipt".to_string(),
             description: None,
@@ -17244,7 +17244,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default, selected))
+            DaemonState::new_with_ram_index(registry(default, selected))
                 .await
                 .unwrap(),
         );
@@ -17356,7 +17356,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default, selected))
+            DaemonState::new_with_ram_index(registry(default, selected))
                 .await
                 .unwrap(),
         );
@@ -17505,7 +17505,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let state = Arc::new(
-            DaemonState::new_with_providers(registry(default.clone(), selected))
+            DaemonState::new_with_ram_index(registry(default.clone(), selected))
                 .await
                 .unwrap(),
         );
@@ -17626,7 +17626,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let restarted_default = Arc::new(FakeProvider::isolated("fake-a").unwrap());
         let restarted_selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
         let restarted = Arc::new(
-            DaemonState::new_with_providers(registry(
+            DaemonState::new_with_ram_index(registry(
                 restarted_default.clone(),
                 restarted_selected,
             ))

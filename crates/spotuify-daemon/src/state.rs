@@ -622,10 +622,24 @@ type PlayerEventStream = tokio_stream::wrappers::UnboundedReceiverStream<PlayerE
 type PlayerTokenSlot = Arc<RwLock<Option<String>>>;
 const PENDING_QUEUE_APPEND_TTL_MS: i64 = 5_000;
 
+#[derive(Clone, Copy, Debug)]
+enum SearchBacking {
+    Disk,
+    #[cfg(test)]
+    Memory,
+}
+
 async fn open_search_service(store: &Store) -> Result<(SearchServiceHandle, JoinHandle<()>)> {
     let opened = SearchIndex::open_with_rebuild_status(store.index_path())?;
-    let rebuild = opened.rebuild;
-    let (search, worker) = SearchServiceHandle::start(opened.index);
+    start_search_service(store, opened.index, opened.rebuild).await
+}
+
+async fn start_search_service(
+    store: &Store,
+    index: SearchIndex,
+    rebuild: Option<SearchIndexRebuild>,
+) -> Result<(SearchServiceHandle, JoinHandle<()>)> {
+    let (search, worker) = SearchServiceHandle::start(index);
 
     let rebuild = match rebuild {
         Some(rebuild) => Some(rebuild),
@@ -1774,7 +1788,7 @@ pub(crate) struct DaemonState {
 
 impl DaemonState {
     pub(crate) async fn new() -> Result<Self> {
-        Self::new_with_provider_registry(None).await
+        Self::new_with_provider_registry(None, SearchBacking::Disk).await
     }
 
     /// Test-only provider injection avoids process-global environment races.
@@ -1783,11 +1797,19 @@ impl DaemonState {
     pub(crate) async fn new_with_providers(
         providers: crate::provider_registry::ProviderRegistry,
     ) -> Result<Self> {
-        Self::new_with_provider_registry(Some(Arc::new(providers))).await
+        Self::new_with_provider_registry(Some(Arc::new(providers)), SearchBacking::Disk).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_ram_index(
+        providers: crate::provider_registry::ProviderRegistry,
+    ) -> Result<Self> {
+        Self::new_with_provider_registry(Some(Arc::new(providers)), SearchBacking::Memory).await
     }
 
     async fn new_with_provider_registry(
         injected_providers: Option<Arc<crate::provider_registry::ProviderRegistry>>,
+        search_backing: SearchBacking,
     ) -> Result<Self> {
         let (shutdown_tx, _) = watch::channel(false);
         let (provider_revision_tx, _) = watch::channel(0_u64);
@@ -1830,7 +1852,13 @@ impl DaemonState {
         // surface back, it has to share the same cached token rather
         // than re-reading.
         let _ = &event_tx;
-        let (search, search_worker) = open_search_service(&store).await?;
+        let (search, search_worker) = match search_backing {
+            SearchBacking::Disk => open_search_service(&store).await?,
+            #[cfg(test)]
+            SearchBacking::Memory => {
+                start_search_service(&store, SearchIndex::in_memory()?, None).await?
+            }
+        };
 
         let viz_coordinator = VizCoordinator::new(event_tx.clone());
 
