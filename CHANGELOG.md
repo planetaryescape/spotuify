@@ -2,7 +2,7 @@
 
 ## [0.1.118](https://github.com/planetaryescape/spotuify/compare/v0.1.117...v0.1.118) (2026-12-03)
 
-- If Spotify rate-limits a playlist unfollow, the CLI reports the failure and shows when to retry. Unfollowing another playlist during that cooldown skips the request to Spotify.
+- Playlist unfollows now share a cooldown across playlists that use the same Spotify credentials. If more than five seconds remain, the CLI shows when to retry and skips the request. For shorter waits, it waits before sending the request and reports the final result.
 
 ## [0.1.117](https://github.com/planetaryescape/spotuify/compare/v0.1.116...v0.1.117) (2026-12-03)
 
