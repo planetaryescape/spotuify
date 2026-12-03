@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.117](https://github.com/planetaryescape/spotuify/compare/v0.1.116...v0.1.117) (2026-12-03)
+
+
+### Bug Fixes
+
+* check tmux visibility for the pane that launched the TUI ([f359c13](https://github.com/planetaryescape/spotuify/commit/f359c13c7d8718fb628cca2b2a35d66c1ad280e2))
+* clarify bug report output on repeat exports ([95ab2be](https://github.com/planetaryescape/spotuify/commit/95ab2bef4454903f42918a209a71eee879e284b0))
+* exit spotuify mcp when the client closes stdin ([ebd9a8c](https://github.com/planetaryescape/spotuify/commit/ebd9a8c6be6a461484bec078fdefd1c34162b6f0))
+* redact bug-report exports and create the archive private ([5f4f389](https://github.com/planetaryescape/spotuify/commit/5f4f389b908e31e09f2c3cb659a523a2851b38c7))
+* report only confirmed playlist and queue writes as succeeded ([32152ae](https://github.com/planetaryescape/spotuify/commit/32152ae6c2350416b30e71ff4c5889a2b7024008))
+* report queue search and batch adds by receipt status ([ec16233](https://github.com/planetaryescape/spotuify/commit/ec16233b013898253c2dc9ddfee076b3c9078b59))
+* show the rate-limit cooldown and test recovery end to end ([cb0cd84](https://github.com/planetaryescape/spotuify/commit/cb0cd84484e7afd8903417ea3ecf1dadcebda3ec))
+* skip audio prewarm on an inactive or dead embedded player ([ff227b1](https://github.com/planetaryescape/spotuify/commit/ff227b16fc08c1c9736172cbd06c3bf6d85297f5))
+
+
+### Documentation
+
+* verify 0.1.116 release and installed playlist ([f6d682a](https://github.com/planetaryescape/spotuify/commit/f6d682a372f572f0e31f19ba8868d1c755e698b4))
+
 ## [0.1.116](https://github.com/planetaryescape/spotuify/compare/v0.1.115...v0.1.116) (2026-11-25)
 
 
