@@ -10562,7 +10562,8 @@ redirect_uri = "http://127.0.0.1:8888/callback"
     }
 
     #[tokio::test]
-    async fn idle_playlist_queue_starts_the_full_ordered_list_and_caches_its_head() {
+    async fn idle_playlist_queue_starts_the_full_ordered_list_and_caches_its_head(
+    ) -> anyhow::Result<()> {
         use spotuify_player::{backends::mock::RecordedCall, PlaySource};
 
         let _guard = crate::ENV_LOCK.lock().await;
@@ -10587,7 +10588,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         let registry =
             ProviderRegistry::new(MusicProvider::id(provider.as_ref()).clone(), [runtime])
                 .expect("provider registry");
-        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        let state = Arc::new(DaemonState::new_with_providers(registry).await?);
         state
             .ensure_player_ready("idle-queue-test")
             .await
@@ -10620,9 +10621,9 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         assert_eq!(
             recorded_context.source,
             PlaySource::Ordered(vec![
-                ResourceUri::parse("fake:track:track-1").unwrap(),
-                ResourceUri::parse("fake:track:track-2").unwrap(),
-                ResourceUri::parse("fake:track:track-3").unwrap(),
+                ResourceUri::parse("fake:track:track-1")?,
+                ResourceUri::parse("fake:track:track-2")?,
+                ResourceUri::parse("fake:track:track-3")?,
             ])
         );
         assert_eq!(recorded_context.start_uri.as_uri(), "fake:track:track-1");
@@ -10649,11 +10650,12 @@ redirect_uri = "http://127.0.0.1:8888/callback"
                 );
                 assert!(queue.session_active);
             }
-            other => panic!("expected queue snapshot, got {other:?}"),
+            other => anyhow::bail!("expected queue snapshot, got {other:?}"),
         }
 
         state.shutdown_search().await;
         state.shutdown_player().await;
+        Ok(())
     }
 
     #[tokio::test]
