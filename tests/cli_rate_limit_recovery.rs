@@ -266,9 +266,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        let root = TempDir::new_in("/tmp").expect("short fixture directory");
         Self {
-            root: TempDir::new().expect("temp dir"),
-            socket: PathBuf::from(format!("/tmp/spotuify-rlfix-{}.sock", std::process::id())),
+            socket: root.path().join("daemon.sock"),
+            root,
             mock: MockSpotify::start(),
         }
     }
