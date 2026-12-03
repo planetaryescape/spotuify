@@ -333,13 +333,6 @@ pub(crate) async fn dispatch(
                         // Belt-and-suspenders: catch a latch flip between the
                         // sync pre-check and the body's provider acquisition.
                         reject_if_auth_blocked(&state_for, Some(&command_provider_id)).await?;
-                        if uses_embedded_transport {
-                            if let Some(result) =
-                                try_embedded_transport(&state_for, &background_command_kind).await
-                            {
-                                return Ok(result);
-                            }
-                        }
                         execute_provider_pair_with_recovery(
                             &state_for,
                             command_provider,
