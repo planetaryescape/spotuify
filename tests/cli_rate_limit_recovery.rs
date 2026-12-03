@@ -113,10 +113,16 @@ fn track(n: u32) -> Value {
     })
 }
 
+fn playlist_uri(id: &str) -> String {
+    spotuify_core::ResourceUri::spotify(spotuify_core::MediaKind::Playlist, id)
+        .expect("valid fixture playlist ID")
+        .to_string()
+}
+
 fn playlist(id: &str) -> Value {
     json!({
         "id": id,
-        "uri": format!("spotify:playlist:{id}"),
+        "uri": playlist_uri(id),
         "name": format!("Cleanup {id}"),
         "owner": {"id": "fixture-user", "display_name": "Fixture"},
         "public": false,
@@ -498,7 +504,7 @@ fn rate_limited_playlist_cleanup_holds_every_playlist_and_recovers() {
         fixture.run(&[
             "playlist",
             "unfollow",
-            &format!("spotify:playlist:{id}"),
+            &playlist_uri(id),
             "--yes",
             "--format",
             "json",
@@ -544,8 +550,8 @@ fn rate_limited_playlist_cleanup_holds_every_playlist_and_recovers() {
         "cooldown checks must run while the cooldown exceeds the in-request sleep cap"
     );
 
-    let a_uri = format!("spotify:playlist:{FIXTURE_PLAYLIST_A}");
-    let b_uri = format!("spotify:playlist:{FIXTURE_PLAYLIST_B}");
+    let a_uri = playlist_uri(FIXTURE_PLAYLIST_A);
+    let b_uri = playlist_uri(FIXTURE_PLAYLIST_B);
     let ops = unfollow_ops(&fixture);
     let subjects: Vec<_> = ops.iter().map(|(uri, _, _)| uri.clone()).collect();
     assert_eq!(subjects, vec![a_uri.clone(), b_uri.clone(), a_uri.clone()]);
