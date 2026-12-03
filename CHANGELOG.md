@@ -2,10 +2,7 @@
 
 ## [0.1.118](https://github.com/planetaryescape/spotuify/compare/v0.1.117...v0.1.118) (2026-12-03)
 
-
-### Bug Fixes
-
-* hold every playlist delete during a rate-limit cooldown ([12ab38a](https://github.com/planetaryescape/spotuify/commit/12ab38a5cc634183eb6de99d2b1b941b3eb47e85))
+- If Spotify rate-limits a playlist unfollow, the CLI reports the failure and shows when to retry. Unfollowing another playlist during that cooldown skips the request to Spotify.
 
 ## [0.1.117](https://github.com/planetaryescape/spotuify/compare/v0.1.116...v0.1.117) (2026-12-03)
 
