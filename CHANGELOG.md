@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.117](https://github.com/planetaryescape/spotuify/compare/v0.1.116...v0.1.117) (2026-12-03)
+
+- When Spotify supplies a retry time, the CLI shows how long to wait. During a search cooldown, you can still search your local library.
+- Playlist additions and removals now report whether the write succeeded. Queue additions show which items are pending. Use `--wait` to wait for confirmation.
+- The embedded player skips upcoming track loads while disconnected or while another device is active.
+- Bug reports redact recognised secrets and preserve operation IDs for troubleshooting. On Unix, only the owner can read the archive. Choose a new output path if a report already exists.
+- In tmux, the TUI checks whether its own window is visible before querying the terminal for cover art.
+- The MCP server sends its remaining replies and exits when the client closes its input.
+
 ## [0.1.116](https://github.com/planetaryescape/spotuify/compare/v0.1.115...v0.1.116) (2026-11-25)
 
 
