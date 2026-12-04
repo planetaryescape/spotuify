@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.120](https://github.com/planetaryescape/spotuify/compare/v0.1.119...v0.1.120) (2026-12-04)
+
+
+### Bug Fixes
+
+* **protocol:** disambiguate upgraded length-delimited encoder ([a1d0066](https://github.com/planetaryescape/spotuify/commit/a1d0066d7d8c0f7f45983c816b1cf9d03c3240e9))
+
 ## [0.1.119](https://github.com/planetaryescape/spotuify/compare/v0.1.118...v0.1.119) (2026-12-03)
 
 - If the built-in player fails to reconnect, playback commands now try Spotify without repeating the same reconnect attempt first.

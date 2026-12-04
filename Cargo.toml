@@ -16,7 +16,7 @@ default-members = ["."]
 exclude = ["vendor/sqlx-sqlite"]
 
 [workspace.package]
-version = "0.1.119"
+version = "0.1.120"
 edition = "2021"
 rust-version = "1.90"
 repository = "https://github.com/planetaryescape/spotuify"
