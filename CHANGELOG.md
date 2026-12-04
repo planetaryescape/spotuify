@@ -2,10 +2,8 @@
 
 ## [0.1.120](https://github.com/planetaryescape/spotuify/compare/v0.1.119...v0.1.120) (2026-12-04)
 
-
-### Bug Fixes
-
-* **protocol:** disambiguate upgraded length-delimited encoder ([a1d0066](https://github.com/planetaryescape/spotuify/commit/a1d0066d7d8c0f7f45983c816b1cf9d03c3240e9))
+- Updated `axum` to 0.8 and refreshed 26 Rust dependencies, keeping local daemon-client IPC framing building cleanly on `tokio-util` 0.7.20.
+- The Unix test suite now resolves `tail` and `true` from `PATH` instead of `/usr/bin`, so tests pass on NixOS and similar systems.
 
 ## [0.1.119](https://github.com/planetaryescape/spotuify/compare/v0.1.118...v0.1.119) (2026-12-03)
 
