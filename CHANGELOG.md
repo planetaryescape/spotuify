@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.120](https://github.com/planetaryescape/spotuify/compare/v0.1.119...v0.1.120) (2026-12-04)
+
+- Updated `axum` to 0.8 and refreshed 26 Rust dependencies, keeping local daemon-client IPC framing building cleanly on `tokio-util` 0.7.20.
+- The Unix test suite now resolves `tail` and `true` from `PATH` instead of `/usr/bin`, so tests pass on NixOS and similar systems.
+
 ## [0.1.119](https://github.com/planetaryescape/spotuify/compare/v0.1.118...v0.1.119) (2026-12-03)
 
 - If the built-in player fails to reconnect, playback commands now try Spotify without repeating the same reconnect attempt first.
