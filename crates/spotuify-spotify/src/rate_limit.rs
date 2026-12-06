@@ -388,6 +388,7 @@ impl RateLimitedClient {
                         tracing::warn!(
                             scope = endpoint_scope,
                             cooldown_scope,
+                            retry_after = retry_after.as_deref().unwrap_or("absent"),
                             cooldown_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
                             "Spotify rate-limit cooldown recorded"
                         );

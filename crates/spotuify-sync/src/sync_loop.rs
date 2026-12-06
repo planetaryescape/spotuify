@@ -29,7 +29,7 @@ use spotuify_protocol::{
 };
 use tokio::task::JoinHandle;
 
-use crate::{should_refetch_playlist_tracks, SyncContext, SyncProvider};
+use crate::{should_refetch_playlist_tracks, PlaybackPollRevision, SyncContext, SyncProvider};
 
 /// Active poll cadence when at least one client is subscribed to
 /// daemon events. Matches `spotify_player`'s 3s default — fast enough
@@ -441,6 +441,7 @@ async fn run_fast_scheduler<C>(
     let mut last_sync: Option<tokio::time::Instant> = None;
     let mut last_playback_sync: Option<tokio::time::Instant> = None;
     let mut last_queue_sync: Option<tokio::time::Instant> = None;
+    let mut inactive_playback = None;
     let mut last_devices_sync: Option<tokio::time::Instant> = None;
     let mut last_recent_sync: Option<tokio::time::Instant> = None;
     let mut playback_backoff = TargetBackoff::default();
@@ -499,10 +500,18 @@ async fn run_fast_scheduler<C>(
                     .await;
                     record_global(&global_backoff, epoch, &pb);
                     log_background_result(SyncTargetData::Playback, &pb);
+                    if let Some(Ok(result)) = pb {
+                        inactive_playback = result.inactive_playback;
+                    }
                     last_playback_sync = Some(now);
                 }
 
-                if provider_supports_target(&provider, SyncTargetData::Queue)
+                let playback_inactive = inactive_playback.is_some_and(|revision| {
+                    ctx.observe_playback_poll_revision() == revision
+                });
+                if playback_inactive {
+                    last_queue_sync = None;
+                } else if provider_supports_target(&provider, SyncTargetData::Queue)
                     && global_backoff.lock().expect("global backoff lock").should_run(now)
                     && last_queue_sync.is_none_or(|t| t.elapsed() >= QUEUE_CADENCE)
                 {
@@ -709,7 +718,7 @@ async fn sync_provider_target_with_backoff<C>(
     provider: SyncProvider,
     target: SyncTargetData,
     backoff: &mut TargetBackoff,
-) -> Option<Result<CacheSyncSummary>>
+) -> Option<Result<SyncTargetResult>>
 where
     C: SyncContext + 'static,
 {
@@ -723,7 +732,7 @@ async fn sync_provider_target_with_backoff_timeout<C>(
     target: SyncTargetData,
     backoff: &mut TargetBackoff,
     timeout: Duration,
-) -> Option<Result<CacheSyncSummary>>
+) -> Option<Result<SyncTargetResult>>
 where
     C: SyncContext + 'static,
 {
@@ -741,10 +750,12 @@ where
         target,
         provider: Some(provider_id.clone()),
     });
-    let result =
-        sync_provider_target_bounded_with_timeout(ctx.clone(), provider, target, timeout).await;
+    let result = sync_provider_target_bounded_result(ctx.clone(), provider, target, timeout).await;
     ctx.emit_event(DaemonEvent::SyncFinished {
-        summary: terminal_summary(target, provider_id, &result),
+        summary: match &result {
+            Ok(result) => result.summary.clone(),
+            Err(err) => failed_summary(target, provider_id, err.to_string()),
+        },
     });
     match &result {
         Ok(_) => backoff.record_success(),
@@ -773,6 +784,20 @@ pub async fn sync_provider_target_bounded_with_timeout<C>(
     target: SyncTargetData,
     timeout: Duration,
 ) -> Result<CacheSyncSummary>
+where
+    C: SyncContext + 'static,
+{
+    sync_provider_target_bounded_result(ctx, provider, target, timeout)
+        .await
+        .map(|result| result.summary)
+}
+
+async fn sync_provider_target_bounded_result<C>(
+    ctx: Arc<C>,
+    provider: SyncProvider,
+    target: SyncTargetData,
+    timeout: Duration,
+) -> Result<SyncTargetResult>
 where
     C: SyncContext + 'static,
 {
@@ -821,12 +846,12 @@ async fn sync_provider_target_locked<C: SyncContext>(
     ctx: &C,
     provider: &SyncProvider,
     target: SyncTargetData,
-) -> Result<CacheSyncSummary> {
+) -> Result<SyncTargetResult> {
     let _guards = acquire_sync_locks(ctx, provider.id(), target).await;
     sync_provider_target(ctx, provider, target).await
 }
 
-fn log_background_result(target: SyncTargetData, result: &Option<Result<CacheSyncSummary>>) {
+fn log_background_result(target: SyncTargetData, result: &Option<Result<SyncTargetResult>>) {
     if let Some(Err(err)) = result {
         tracing::debug!(target = target.label(), error = %err, "background sync failed");
     }
@@ -834,7 +859,7 @@ fn log_background_result(target: SyncTargetData, result: &Option<Result<CacheSyn
 
 /// Provider `Retry-After` from a sync result that failed with a 429. Providers
 /// may omit it; the per-provider circuit breaker still applies its base delay.
-fn rate_limit_retry_after(result: &Option<Result<CacheSyncSummary>>) -> Option<Duration> {
+fn rate_limit_retry_after(result: &Option<Result<SyncTargetResult>>) -> Option<Duration> {
     if let Some(Err(err)) = result {
         if let Some(ProviderError::RateLimited { retry_after, .. }) =
             err.downcast_ref::<ProviderError>()
@@ -850,7 +875,7 @@ fn rate_limit_retry_after(result: &Option<Result<CacheSyncSummary>>) -> Option<D
 fn record_global(
     global: &Mutex<TargetBackoff>,
     observed_epoch: u64,
-    result: &Option<Result<CacheSyncSummary>>,
+    result: &Option<Result<SyncTargetResult>>,
 ) {
     record_global_at(global, tokio::time::Instant::now(), observed_epoch, result);
 }
@@ -859,7 +884,7 @@ fn record_global_at(
     global: &Mutex<TargetBackoff>,
     completed_at: tokio::time::Instant,
     observed_epoch: u64,
-    result: &Option<Result<CacheSyncSummary>>,
+    result: &Option<Result<SyncTargetResult>>,
 ) {
     let mut g = global.lock().expect("global backoff lock");
     if let Some(retry) = rate_limit_retry_after(result) {
@@ -898,7 +923,8 @@ pub async fn sync_target<C: SyncContext>(
                         timeout.as_secs()
                     )
                 })
-                .and_then(std::convert::identity);
+                .and_then(std::convert::identity)
+                .map(|result| result.summary);
         let terminal = terminal_summary(target, provider_id.clone(), &result);
         ctx.emit_event(DaemonEvent::SyncFinished {
             summary: terminal.clone(),
@@ -1101,12 +1127,18 @@ fn merge_summary(total: &mut CacheSyncSummary, next: &CacheSyncSummary) {
     total.media_items += next.media_items;
 }
 
+struct SyncTargetResult {
+    summary: CacheSyncSummary,
+    inactive_playback: Option<PlaybackPollRevision>,
+}
+
 async fn sync_provider_target<C: SyncContext>(
     ctx: &C,
     provider: &SyncProvider,
     target: SyncTargetData,
-) -> Result<CacheSyncSummary> {
+) -> Result<SyncTargetResult> {
     let mut summary = empty_summary(target, Some(provider.provider_id().clone()));
+    let mut inactive_playback = None;
     if target != SyncTargetData::All && !provider_supports_target(provider, target) {
         return Err(ProviderError::unsupported(format!(
             "provider {} {} sync",
@@ -1128,7 +1160,11 @@ async fn sync_provider_target<C: SyncContext>(
     };
     for domain in targets {
         if provider_supports_target(provider, *domain) {
-            sync_domain_with_recovery(ctx, provider, *domain, &mut summary).await?;
+            let observation =
+                sync_domain_with_recovery(ctx, provider, *domain, &mut summary).await?;
+            if *domain == SyncTargetData::Playback {
+                inactive_playback = observation;
+            }
         } else {
             tracing::debug!(
                 provider = provider.id(),
@@ -1137,7 +1173,10 @@ async fn sync_provider_target<C: SyncContext>(
             );
         }
     }
-    Ok(summary)
+    Ok(SyncTargetResult {
+        summary,
+        inactive_playback,
+    })
 }
 
 fn provider_supports_target(provider: &SyncProvider, target: SyncTargetData) -> bool {
@@ -1168,21 +1207,23 @@ async fn sync_domain_with_recovery<C: SyncContext>(
     provider: &SyncProvider,
     target: SyncTargetData,
     summary: &mut CacheSyncSummary,
-) -> Result<()> {
+) -> Result<Option<PlaybackPollRevision>> {
     let mut attempt = empty_summary(summary.target, summary.provider.clone());
-    let first = sync_domain_once(ctx, provider, target, &mut attempt, false).await;
-    let Err(err) = first else {
-        merge_summary(summary, &attempt);
-        return Ok(());
+    let err = match sync_domain_once(ctx, provider, target, &mut attempt, false).await {
+        Ok(observation) => {
+            merge_summary(summary, &attempt);
+            return Ok(observation);
+        }
+        Err(err) => err,
     };
     if !is_sync_token_expired(&err) {
         return Err(err);
     }
     clear_target_cursor(ctx, provider, target).await?;
     let mut retry = empty_summary(summary.target, summary.provider.clone());
-    sync_domain_once(ctx, provider, target, &mut retry, true).await?;
+    let observation = sync_domain_once(ctx, provider, target, &mut retry, true).await?;
     merge_summary(summary, &retry);
-    Ok(())
+    Ok(observation)
 }
 
 async fn clear_target_cursor<C: SyncContext>(
@@ -1207,16 +1248,17 @@ async fn sync_domain_once<C: SyncContext>(
     target: SyncTargetData,
     summary: &mut CacheSyncSummary,
     force_full: bool,
-) -> Result<()> {
+) -> Result<Option<PlaybackPollRevision>> {
     match target {
-        SyncTargetData::Playback => sync_playback(ctx, provider, summary).await,
+        SyncTargetData::Playback => return sync_playback(ctx, provider, summary).await,
         SyncTargetData::Queue => sync_queue(ctx, provider, summary).await,
         SyncTargetData::Devices => sync_devices(ctx, provider, summary).await,
         SyncTargetData::Playlists => sync_playlists(ctx, provider, summary, force_full).await,
         SyncTargetData::Recent => sync_recent(ctx, provider, summary).await,
         SyncTargetData::Library => sync_library(ctx, provider, summary, force_full).await,
         SyncTargetData::All => Ok(()),
-    }
+    }?;
+    Ok(None)
 }
 
 fn is_sync_token_expired(err: &anyhow::Error) -> bool {
@@ -1346,7 +1388,7 @@ async fn sync_playback<C: SyncContext>(
     ctx: &C,
     provider: &SyncProvider,
     summary: &mut CacheSyncSummary,
-) -> Result<()> {
+) -> Result<Option<PlaybackPollRevision>> {
     fail_if_rate_limited_domain(ctx, provider, "playback").await?;
     let started_at_ms = now_ms();
     // Capture the mutation seq BEFORE issuing the Spotify call so a
@@ -1438,7 +1480,14 @@ async fn sync_playback<C: SyncContext>(
                     None,
                 )
                 .await?;
-            Ok(())
+            let inactive = playback.item.is_none()
+                && !playback.is_playing
+                && playback
+                    .device
+                    .as_ref()
+                    .is_none_or(|device| !device.is_active)
+                && ctx.may_apply_playback_poll(provider.provider_id(), revision);
+            Ok(inactive.then_some(revision))
         }
         Err(err) => {
             record_sync_error(ctx, provider, "playback", started_at_ms, &err).await?;
@@ -2456,6 +2505,126 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use spotuify_core::{PlaySource, TransportCommand, TransportDevice};
+    use spotuify_provider_fake::FakeProvider;
+    use tokio::sync::{mpsc, watch};
+
+    struct QueueSchedulerContext {
+        store: spotuify_store::Store,
+        provider: SyncProvider,
+        shutdown: watch::Receiver<bool>,
+        events: mpsc::UnboundedSender<DaemonEvent>,
+    }
+
+    #[async_trait::async_trait]
+    impl SyncContext for QueueSchedulerContext {
+        fn shutdown_receiver(&self) -> watch::Receiver<bool> {
+            self.shutdown.clone()
+        }
+
+        fn store(&self) -> &spotuify_store::Store {
+            &self.store
+        }
+
+        fn emit_event(&self, event: DaemonEvent) {
+            let _ = self.events.send(event);
+        }
+
+        async fn sync_providers(&self) -> Result<Vec<SyncProvider>> {
+            Ok(vec![self.provider.clone()])
+        }
+    }
+
+    async fn wait_for_sync_target(
+        events: &mut mpsc::UnboundedReceiver<DaemonEvent>,
+        target: SyncTargetData,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = Vec::new();
+        loop {
+            if let Ok(DaemonEvent::SyncFinished { summary }) = events.try_recv() {
+                assert_eq!(
+                    summary.status,
+                    SyncCompletionStatus::Succeeded,
+                    "{:?}: {:?}",
+                    summary.target,
+                    summary.error
+                );
+                if summary.target == target {
+                    return;
+                }
+                finished.push(summary.target);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing sync for {target:?}; finished {finished:?}"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn background_queue_waits_for_an_active_playback_session() {
+        let fake = Arc::new(FakeProvider::new());
+        let provider = SyncProvider::new(fake.clone(), Some(fake.clone())).unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let ctx = Arc::new(QueueSchedulerContext {
+            store: spotuify_store::Store::in_memory().await.unwrap(),
+            provider: provider.clone(),
+            shutdown,
+            events,
+        });
+        tokio::time::pause();
+        let task = tokio::spawn(run_fast_scheduler(
+            ctx.clone(),
+            provider.clone(),
+            Arc::new(Mutex::new(TargetBackoff::default())),
+        ));
+        tokio::task::yield_now().await;
+        tokio::time::advance(ACTIVE_CADENCE + Duration::from_millis(10)).await;
+        wait_for_sync_target(&mut event_rx, SyncTargetData::Recent).await;
+        for _ in 0..2 {
+            tokio::time::advance(IDLE_CADENCE + ACTIVE_CADENCE).await;
+            wait_for_sync_target(&mut event_rx, SyncTargetData::Playback).await;
+        }
+        wait_for_sync_target(&mut event_rx, SyncTargetData::Devices).await;
+        let requests = fake.observed_requests().await;
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.operation == "transport.playback")
+                .count(),
+            3
+        );
+        assert!(!requests.iter().any(|r| r.operation == "transport.queue"));
+
+        let outcome = fake
+            .execute(
+                RequestContext::PLAYBACK_CONTROL,
+                TransportCommand::Play(spotuify_core::PlayRequest {
+                    start_uri: ResourceUri::parse("fake:track:track-1").unwrap(),
+                    source: PlaySource::Single,
+                    device: TransportDevice::Active,
+                    position_ms: 0,
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(outcome.playback.unwrap().is_playing);
+        tokio::time::advance(IDLE_CADENCE + ACTIVE_CADENCE).await;
+        wait_for_sync_target(&mut event_rx, SyncTargetData::Queue).await;
+        assert_eq!(
+            fake.observed_requests()
+                .await
+                .iter()
+                .filter(|r| r.operation == "transport.queue")
+                .count(),
+            1
+        );
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
 
     #[test]
     fn devices_and_queue_poll_slower_than_playback() {
@@ -2571,7 +2740,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let completed = started + Duration::from_secs(30);
         let global = Mutex::new(TargetBackoff::default());
-        let result: Option<Result<CacheSyncSummary>> =
+        let result: Option<Result<SyncTargetResult>> =
             Some(Err(anyhow::Error::new(ProviderError::RateLimited {
                 retry_after: Some(Duration::from_secs(60)),
                 scope: Some("library".to_string()),
@@ -2586,7 +2755,7 @@ mod tests {
 
     #[test]
     fn rate_limit_retry_after_extracts_429_only() {
-        let rate_limited: Option<Result<CacheSyncSummary>> =
+        let rate_limited: Option<Result<SyncTargetResult>> =
             Some(Err(anyhow::Error::new(ProviderError::RateLimited {
                 retry_after: Some(Duration::from_secs(30)),
                 scope: Some("playback".to_string()),
@@ -2596,7 +2765,7 @@ mod tests {
             Some(Duration::from_secs(30))
         );
 
-        let without_hint: Option<Result<CacheSyncSummary>> =
+        let without_hint: Option<Result<SyncTargetResult>> =
             Some(Err(anyhow::Error::new(ProviderError::RateLimited {
                 retry_after: None,
                 scope: Some("library".to_string()),
@@ -2606,7 +2775,7 @@ mod tests {
             Some(GLOBAL_BACKOFF_BASE)
         );
 
-        let other: Option<Result<CacheSyncSummary>> = Some(Err(anyhow::anyhow!("network blip")));
+        let other: Option<Result<SyncTargetResult>> = Some(Err(anyhow::anyhow!("network blip")));
         assert_eq!(rate_limit_retry_after(&other), None);
         assert_eq!(rate_limit_retry_after(&None), None);
     }

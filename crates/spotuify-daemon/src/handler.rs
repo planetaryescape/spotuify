@@ -7705,82 +7705,56 @@ pub(crate) async fn execute_with_device_recovery(
     transport: Arc<dyn RemoteTransport>,
     command: CommandKind,
 ) -> anyhow::Result<CommandResult> {
-    if let Some(result) = try_embedded_transport(state, &command).await {
-        return Ok(result);
-    }
-    match execute_provider_command(
-        state,
-        provider.as_ref(),
-        transport.as_ref(),
-        command.clone(),
-    )
-    .await
+    let mut fallback = match try_embedded_transport(state, &command).await {
+        Ok(result) => return Ok(result),
+        Err(fallback) => fallback,
+    };
+    let run_remote = || {
+        execute_provider_command(
+            state,
+            provider.as_ref(),
+            transport.as_ref(),
+            command.clone(),
+        )
+    };
+    let mut err = match run_remote().await {
+        Ok(result) => return Ok(result),
+        Err(err) => err,
+    };
+    if is_recoverable_device_error(&err)
+        && !fallback.attempted_reconnect
+        && fallback.auth_error.is_none()
     {
-        Ok(result) => Ok(result),
-        Err(err) if is_recoverable_device_error(&err) => {
-            let no_active = is_no_active_device_error(&err);
-            tracing::info!(
-                error = %err,
-                "transport command hit missing device; attempting recovery"
-            );
-            let device_name = state.configured_device_name();
-            let recovered = match tokio::time::timeout(
-                DEVICE_RECOVERY_TIMEOUT,
-                state.reconnect_player(&device_name),
-            )
-            .await
-            {
-                Ok(Ok(_)) => true,
-                Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "embedded device reconnect failed");
-                    false
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        timeout_secs = DEVICE_RECOVERY_TIMEOUT.as_secs(),
-                        "embedded device reconnect timed out"
-                    );
-                    false
-                }
-            };
-            if recovered {
+        tracing::info!(error = %err, "transport command hit missing device; attempting recovery");
+        match reconnect_for_transport(state).await {
+            Ok(()) => {
                 if !wait_for_preferred_device(state, provider.as_ref(), transport.as_ref()).await {
                     tracing::warn!(
                         timeout_secs = DEVICE_REGISTRY_TIMEOUT.as_secs(),
                         "preferred device still absent from Spotify registry after reconnect"
                     );
                 }
-                match execute_provider_command(
-                    state,
-                    provider.as_ref(),
-                    transport.as_ref(),
-                    command.clone(),
-                )
-                .await
-                {
+                err = match run_remote().await {
                     Ok(result) => return Ok(result),
-                    Err(retry_err) if no_active && is_no_active_device_error(&retry_err) => {
-                        return Err(friendly_no_active_device_error(
-                            provider.as_ref(),
-                            transport.as_ref(),
-                            &retry_err,
-                        )
-                        .await);
-                    }
-                    Err(retry_err) => return Err(retry_err),
-                }
+                    Err(err) => err,
+                };
             }
-            if no_active {
-                Err(
-                    friendly_no_active_device_error(provider.as_ref(), transport.as_ref(), &err)
-                        .await,
-                )
-            } else {
-                Err(err)
+            Err(reconnect_err) => {
+                fallback.auth_error = embedded_transport_auth_error(&reconnect_err);
             }
         }
-        Err(err) => Err(err),
     }
+    if let Some(auth_error) = fallback.auth_error {
+        if is_recoverable_device_error(&err) || embedded_transport_auth_error(&err).is_some() {
+            return Err(err.context(auth_error));
+        }
+    }
+    if is_no_active_device_error(&err) {
+        return Err(
+            friendly_no_active_device_error(provider.as_ref(), transport.as_ref(), &err).await,
+        );
+    }
+    Err(err)
 }
 
 /// Execute against one validated provider/transport pair. Embedded recovery
@@ -8191,75 +8165,99 @@ fn command_message(command: &CommandKind) -> String {
     }
 }
 
-pub(crate) async fn try_embedded_transport(
+#[derive(Default)]
+struct EmbeddedTransportFallback {
+    attempted_reconnect: bool,
+    auth_error: Option<String>,
+}
+
+fn embedded_transport_auth_error(err: &anyhow::Error) -> Option<String> {
+    let player_auth = matches!(
+        err.downcast_ref::<spotuify_player::PlayerError>(),
+        Some(spotuify_player::PlayerError::Auth(_))
+    );
+    let provider_auth = matches!(
+        err.downcast_ref::<ProviderError>(),
+        Some(
+            ProviderError::AuthRequired
+                | ProviderError::AuthExpired
+                | ProviderError::AuthRevoked
+                | ProviderError::Forbidden { .. }
+                | ProviderError::Upstream {
+                    status: 401 | 403,
+                    ..
+                }
+        )
+    );
+    if !(player_auth || provider_auth) {
+        return None;
+    }
+    let mut message = err.to_string();
+    if !message.contains("`spotuify login`") {
+        message.push_str(". Run `spotuify login` to refresh Spotify credentials.");
+    }
+    Some(message)
+}
+
+async fn reconnect_for_transport(state: &DaemonState) -> anyhow::Result<()> {
+    let device_name = state.configured_device_name();
+    let result = tokio::time::timeout(
+        DEVICE_RECOVERY_TIMEOUT,
+        state.reconnect_player(&device_name),
+    )
+    .await;
+    let result = match result {
+        Ok(result) => result.map(|_| ()),
+        Err(_) => Err(spotuify_player::PlayerError::Timeout(DEVICE_RECOVERY_TIMEOUT).into()),
+    };
+    if let Err(err) = &result {
+        tracing::warn!(error = %err, "embedded device reconnect failed during transport");
+    }
+    result
+}
+
+async fn try_embedded_transport(
     state: &Arc<DaemonState>,
     command: &CommandKind,
-) -> Option<CommandResult> {
-    // Prefer the embedded librespot (Spirc) path — instant, no HTTP
-    // round-trip, and it still works while Spotify read endpoints are
-    // in cooldown. Do not preflight with GET /me/player here: that
-    // read path is exactly what can be rate-limited during startup
-    // sync, and a transport command should not inherit that cooldown.
+) -> Result<CommandResult, EmbeddedTransportFallback> {
+    let mut fallback = EmbeddedTransportFallback::default();
     let transport_snapshot = state.snapshot_playback();
-    if let Some((cmd, effective_command)) =
+    let Some((cmd, effective_command)) =
         transport_cmd_for_command_kind(command, &transport_snapshot)
-    {
-        if !embedded_transport_allowed(state, &cmd, &transport_snapshot) {
-            return None;
+    else {
+        return Err(fallback);
+    };
+    if !embedded_transport_allowed(state, &cmd, &transport_snapshot) {
+        return Err(fallback);
+    }
+    if !state.player_is_connected().await {
+        if let Some(err) = state.auth_gate_error() {
+            fallback.auth_error = embedded_transport_auth_error(&err.into());
+            return Err(fallback);
         }
-        let mut player_connected = state.player_is_connected().await;
-        if !player_connected {
-            let device_name = state.configured_device_name();
-            player_connected = match tokio::time::timeout(
-                DEVICE_RECOVERY_TIMEOUT,
-                state.reconnect_player(&device_name),
-            )
-            .await
-            {
-                Ok(Ok(_)) => true,
-                Ok(Err(err)) => {
-                    tracing::debug!(error = %err, "embedded device reconnect before transport failed");
-                    false
-                }
-                Err(_) => {
-                    tracing::debug!(
-                        timeout_secs = DEVICE_RECOVERY_TIMEOUT.as_secs(),
-                        "embedded device reconnect before transport timed out"
-                    );
-                    false
-                }
-            };
-        }
-        if player_connected {
-            // `state.transport` is bounded internally, so a stalled player
-            // actor surfaces here as `Timeout` rather than never returning.
-            match state.transport(cmd).await {
-                Ok(()) => {
-                    return Some(CommandResult {
-                        playback: local_transport_playback_snapshot(state, &effective_command),
-                        request_refresh: true,
-                        ..Default::default()
-                    });
-                }
-                Err(spotuify_player::PlayerError::Unsupported(_)) => {
-                    // Fall through to Web API.
-                }
-                Err(spotuify_player::PlayerError::Timeout(after)) => {
-                    tracing::warn!(
-                        timeout_secs = after.as_secs(),
-                        "embedded transport timed out; falling back to Web API"
-                    );
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        error = %player_error_for_display(&err),
-                        "embedded transport failed; falling back to Web API"
-                    );
-                }
-            }
+        fallback.attempted_reconnect = true;
+        if let Err(err) = reconnect_for_transport(state).await {
+            fallback.auth_error = embedded_transport_auth_error(&err);
+            return Err(fallback);
         }
     }
-    None
+    match state.transport(cmd).await {
+        Ok(()) => Ok(CommandResult {
+            playback: local_transport_playback_snapshot(state, &effective_command),
+            request_refresh: true,
+            ..Default::default()
+        }),
+        Err(err) => {
+            if !matches!(err, spotuify_player::PlayerError::Unsupported(_)) {
+                tracing::warn!(
+                    error = %player_error_for_display(&err),
+                    "embedded transport failed; falling back to Web API"
+                );
+            }
+            fallback.auth_error = embedded_transport_auth_error(&err.into());
+            Err(fallback)
+        }
+    }
 }
 
 pub(crate) fn local_transport_playback_snapshot(
@@ -9849,6 +9847,124 @@ mod post_command_persist_tests {
     use crate::provider_registry::{
         ProviderPlayer, ProviderRegistry, ProviderRuntime, TransportRecovery,
     };
+
+    struct FailedDeviceRecoveryTransport {
+        fake: Arc<FakeProvider>,
+        error: ProviderError,
+    }
+
+    #[async_trait]
+    impl RemoteTransport for FailedDeviceRecoveryTransport {
+        fn provider_id(&self) -> &ProviderId {
+            MusicProvider::id(self.fake.as_ref())
+        }
+
+        fn uri_scheme(&self) -> &UriScheme {
+            MusicProvider::uri_scheme(self.fake.as_ref())
+        }
+
+        async fn devices(
+            &self,
+            context: RequestContext,
+        ) -> ProviderResult<Vec<spotuify_core::Device>> {
+            self.fake.devices(context).await
+        }
+
+        async fn execute(
+            &self,
+            _: RequestContext,
+            _: TransportCommand,
+        ) -> ProviderResult<TransportOutcome> {
+            Err(self.error.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn device_recovery_reconnects_once_and_keeps_embedded_auth_diagnosis(
+    ) -> anyhow::Result<()> {
+        use spotuify_player::{
+            backends::mock::{MockPlayerBackend, RecordedCall},
+            PlayerError,
+        };
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        for (registration_error, remote_error, expects_login) in [
+            (
+                PlayerError::Network("connection refused".to_string()),
+                ProviderError::NoActiveDevice,
+                false,
+            ),
+            (
+                PlayerError::Auth("credentials rejected".to_string()),
+                ProviderError::NoActiveDevice,
+                true,
+            ),
+            (
+                PlayerError::Auth("credentials rejected".to_string()),
+                ProviderError::Forbidden {
+                    operation: "play".to_string(),
+                },
+                true,
+            ),
+        ] {
+            let provider = Arc::new(FakeProvider::new());
+            let transport = Arc::new(FailedDeviceRecoveryTransport {
+                fake: provider.clone(),
+                error: remote_error.clone(),
+            });
+            let id = MusicProvider::id(provider.as_ref());
+            let (mut backend, events) = MockPlayerBackend::new_for_provider(
+                id.clone(),
+                MusicProvider::uri_scheme(provider.as_ref()).clone(),
+            );
+            backend.prime_register_device_error(registration_error);
+            let calls = backend.call_log();
+            let runtime = ProviderRuntime::with_player(
+                provider.clone(),
+                None,
+                ProviderPlayer::new(Box::new(backend), events),
+                TransportRecovery::EmbeddedPlayer,
+            )?;
+            let registry = ProviderRegistry::new(id.clone(), [runtime])?;
+            let state = Arc::new(DaemonState::new_with_providers(registry).await?);
+            let err = super::execute_with_device_recovery(
+                &state,
+                provider,
+                transport,
+                CommandKind::PlayUri {
+                    uri: "fake:track:track-1".to_string(),
+                    context: None,
+                },
+            )
+            .await
+            .err()
+            .expect("transport failure");
+
+            assert_eq!(
+                calls
+                    .snapshot()
+                    .iter()
+                    .filter(|call| matches!(call, RecordedCall::RegisterDevice(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(err.to_string().contains("`spotuify login`"), expects_login);
+            if expects_login {
+                assert!(err.to_string().contains("credentials rejected"));
+                assert_eq!(err.downcast_ref::<ProviderError>(), Some(&remote_error));
+            } else {
+                assert!(err.to_string().contains("No active Spotify device"));
+            }
+            state.request_shutdown();
+            state.shutdown_player().await;
+            state.shutdown_search().await;
+            state
+                .shutdown_background_tasks(Duration::from_millis(100))
+                .await;
+        }
+        Ok(())
+    }
 
     struct IdleQueueProvider {
         inner: FakeProvider,

@@ -770,6 +770,8 @@ struct AutomaticReconnectGuard {
     captured_seq: u64,
     we_are_active: Arc<AtomicBool>,
     playback_clock: Arc<crate::clock::PlaybackClock>,
+    health_probe: Option<std::sync::Weak<DaemonState>>,
+    passive: bool,
 }
 
 impl AutomaticReconnectGuard {
@@ -783,12 +785,32 @@ impl AutomaticReconnectGuard {
             mutation_seq,
             we_are_active,
             playback_clock,
+            health_probe: None,
+            passive: false,
         }
+    }
+
+    fn for_health_probe(mut self, state: &Arc<DaemonState>, passive: bool) -> Self {
+        self.health_probe = Some(Arc::downgrade(state));
+        self.passive = passive;
+        self
     }
 
     fn still_wanted(&self, device_name: &str) -> bool {
         if self.mutation_seq.load(Ordering::Acquire) != self.captured_seq {
             return false;
+        }
+        if let Some(state) = &self.health_probe {
+            if !state.upgrade().is_some_and(|state| {
+                state.embedded_owns_global_transport()
+                    && state.auth_gate_error().is_none()
+                    && !*state.shutdown_receiver().borrow()
+            }) {
+                return false;
+            }
+        }
+        if self.passive {
+            return true;
         }
         let current = self.playback_clock.snapshot();
         let own_id = derive_device_id_for_name(device_name);
@@ -796,9 +818,7 @@ impl AutomaticReconnectGuard {
             .device
             .as_ref()
             .is_some_and(|device| !device_matches_own(device, Some(&own_id), Some(device_name)));
-        !foreign_device
-            && (self.we_are_active.load(Ordering::Acquire)
-                || resume_target_after_drop(&current, Some(&own_id), Some(device_name)).is_some())
+        !foreign_device && self.we_are_active.load(Ordering::Acquire)
     }
 }
 
@@ -982,13 +1002,9 @@ pub(crate) struct PlayerHealth {
     pub last_probe_ms: i64,
     /// Whether the last probe found a live session.
     pub connected: bool,
-    /// Consecutive unhealthy probes; reset to 0 on a healthy probe.
     pub consecutive_failures: u32,
     /// `now_ms` of the last auto-reconnect the loop triggered.
     pub last_reconnect_ms: Option<i64>,
-    /// True once we stopped auto-reconnecting after too many failures;
-    /// cleared by a healthy probe. The next user transport re-registers
-    /// the device via the event path regardless.
     pub gave_up: bool,
     /// Last audio-flow watchdog verdict: whether the sink's PCM counter was
     /// advancing. `false` while connected+playing is the "playing but silent"
@@ -1002,10 +1018,8 @@ pub(crate) struct PlayerHealth {
     pub current_backoff_ms: u64,
 }
 
-/// Stop auto-reconnecting after this many consecutive failed probes to
-/// avoid a reconnect storm against a persistently unreachable Spotify.
-/// At the 60s probe cadence this is ~5 minutes of retries.
 pub(crate) const PLAYER_RECONNECT_GIVE_UP_AFTER: u32 = 5;
+const PLAYER_HEALTH_RECONNECT_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// How long any [`DaemonState::transport`] call waits for the player actor.
 /// Every caller has a sensible answer to a stalled backend — fall back to the
@@ -1038,18 +1052,14 @@ pub(crate) fn reconnect_backoff(consecutive_failures: u32) -> Duration {
     Duration::from_millis(ms)
 }
 
-/// Pure decision: should the health loop trigger an auto-reconnect this
-/// tick? Only when the session is down, the user still wants this device
-/// active, no reconnect is already in flight, and we haven't hit the
-/// give-up ceiling.
 pub(crate) fn should_auto_reconnect_player(
     connected: bool,
-    we_are_active: bool,
+    recovery_allowed: bool,
     reconnect_in_flight: bool,
     consecutive_failures: u32,
 ) -> bool {
     !connected
-        && we_are_active
+        && recovery_allowed
         && !reconnect_in_flight
         && consecutive_failures < PLAYER_RECONNECT_GIVE_UP_AFTER
 }
@@ -3370,7 +3380,10 @@ impl DaemonState {
         let result = self
             .recover_player_auth_rejection(name, &provider, resume, result)
             .await?;
-        let device_id = result.map_err(|error| player_request_error(error, provider))?;
+        let device_id = result.map_err(|error| match error {
+            PlayerError::Auth(_) => anyhow::Error::new(error),
+            error => player_request_error(error, provider),
+        })?;
         if self.audio_counter.read().is_some() {
             self.viz_coordinator.set_legacy_backend_label("embedded");
             self.viz_coordinator.set_sink_available(true).await;
@@ -3605,76 +3618,64 @@ impl DaemonState {
         rx.await.unwrap_or(false)
     }
 
-    /// One health-loop tick: probe the session, fold the result into the
-    /// `PlayerHealth` snapshot, and auto-reconnect a zombie session when
-    /// the user still wants this device active. Returns the snapshot for
-    /// logging/tests.
-    pub(crate) async fn probe_player_health(&self, now_ms: i64) -> PlayerHealth {
+    pub(crate) async fn probe_player_health(self: &Arc<Self>, now_ms: i64) -> PlayerHealth {
         let connected = self.player_is_connected().await;
-        // "Wants this device" = tracked-active OR the clock shows we were
-        // playing on our own device (robust when `we_are_active` lags). The
-        // resume target is reused below so a backstop reconnect also continues
-        // playback when the clock is still fresh enough to know the position.
-        let own_name = self.own_device_name.lock().clone();
-        let owns_global_transport = self.embedded_owns_global_transport();
-        let resume = owns_global_transport
-            .then(|| {
-                resume_target_after_drop(
-                    &self.playback_clock.snapshot(),
-                    self.own_device_id().as_deref(),
-                    own_name.as_deref(),
-                )
-            })
-            .flatten();
-        let active = owns_global_transport && (self.is_we_are_active() || resume.is_some());
+        let device_name = self
+            .own_device_name
+            .lock()
+            .clone()
+            .unwrap_or_else(|| self.configured_device_name());
+        let own_id = derive_device_id_for_name(&device_name);
+        let playback = self.playback_clock.snapshot();
+        let active = self.is_we_are_active()
+            && playback
+                .device
+                .as_ref()
+                .is_none_or(|device| device_matches_own(device, Some(&own_id), Some(&device_name)));
+        let recovery_allowed =
+            self.embedded_owns_global_transport() && self.auth_gate_error().is_none();
         let in_flight = self.reconnect_in_flight.load(Ordering::Acquire);
 
-        let (snapshot, reconnect) = {
+        let (snapshot, backoff) = {
             let mut health = self.player_health.lock();
             health.last_probe_ms = now_ms;
             health.connected = connected;
             if connected {
                 health.consecutive_failures = 0;
                 health.gave_up = false;
-            } else {
-                health.consecutive_failures = health.consecutive_failures.saturating_add(1);
             }
             let reconnect = should_auto_reconnect_player(
                 connected,
-                active,
+                recovery_allowed && !health.gave_up,
                 in_flight,
-                // Decide against the count BEFORE this failure so the
-                // first failed probe still attempts a reconnect.
-                health.consecutive_failures.saturating_sub(1),
+                health.consecutive_failures,
             );
-            if reconnect {
+            let backoff = reconnect.then(|| {
+                let backoff = if active {
+                    reconnect_backoff(health.consecutive_failures)
+                } else {
+                    reconnect_backoff(health.consecutive_failures.saturating_add(1))
+                        .saturating_mul(5)
+                        .min(PLAYER_RECONNECT_MAX_BACKOFF)
+                };
                 health.last_reconnect_ms = Some(now_ms);
-            } else if !connected
-                && active
-                && health.consecutive_failures >= PLAYER_RECONNECT_GIVE_UP_AFTER
-            {
-                health.gave_up = true;
-            }
-            (*health, reconnect)
-        };
-
-        if reconnect {
-            // Back off against the failure count (decided BEFORE this failure,
-            // matching the give-up convention) so repeated drops space out.
-            let backoff = reconnect_backoff(snapshot.consecutive_failures.saturating_sub(1));
-            {
-                let mut health = self.player_health.lock();
                 health.reconnect_attempts = health.reconnect_attempts.saturating_add(1);
                 health.current_backoff_ms = backoff.as_millis() as u64;
-            }
+                backoff
+            });
+            (*health, backoff)
+        };
+
+        if let Some(backoff) = backoff {
+            let resume = active
+                .then(|| resume_target_after_drop(&playback, Some(&own_id), Some(&device_name)))
+                .flatten();
             tracing::warn!(
+                passive = !active,
                 consecutive_failures = snapshot.consecutive_failures,
                 backoff_ms = backoff.as_millis() as u64,
-                "player session is down while active; auto-reconnecting"
+                "player session is down; auto-reconnecting"
             );
-            let device_name = own_name.unwrap_or_else(|| {
-                spotuify_config::PlayerSettings::default().effective_device_name()
-            });
             schedule_player_reconnect(
                 self.player_tx.clone(),
                 self.reconnect_in_flight.clone(),
@@ -3685,7 +3686,8 @@ impl DaemonState {
                     self.mutation_seq.clone(),
                     self.we_are_active.clone(),
                     self.playback_clock.clone(),
-                ),
+                )
+                .for_health_probe(self, !active),
             );
         }
         snapshot
@@ -4913,13 +4915,21 @@ fn spawn_player_actor(
                             let _ = resp.send(result);
                         }
                         PlayerCommand::Reconnect { name, resume, recovery, resp } => {
-                            if recovery.as_ref().is_some_and(|guard| !guard.still_wanted(&name)) {
+                            let superseded = || recovery.as_ref().is_some_and(|guard| {
+                                resp.is_closed() || !guard.still_wanted(&name)
+                            });
+                            if superseded() {
                                 let _ = resp.send(Err(PlayerError::Playback(AUTOMATIC_RECONNECT_SUPERSEDED.to_string())));
                                 continue;
                             }
                             let policy_barrier =
                                 player_policy_events.barrier_for_current_provider();
-                            if let Err(err) = player.shutdown_for_reconnect().await {
+                            let shutdown = if recovery.as_ref().is_some_and(|guard| guard.passive) {
+                                player.shutdown().await
+                            } else {
+                                player.shutdown_for_reconnect().await
+                            };
+                            if let Err(err) = shutdown {
                                 player_policy_events.emit_error(&err);
                                 tracing::warn!(
                                     error = %player_error_for_display(&err),
@@ -4928,12 +4938,12 @@ fn spawn_player_actor(
                                 let _ = resp.send(Err(err));
                                 continue;
                             }
-                            if recovery.as_ref().is_some_and(|guard| !guard.still_wanted(&name)) {
+                            if superseded() {
                                 let _ = resp.send(Err(PlayerError::Playback(AUTOMATIC_RECONNECT_SUPERSEDED.to_string())));
                                 continue;
                             }
                             let mut result = player.register_device(&name).await;
-                            if result.is_ok() && recovery.as_ref().is_some_and(|guard| !guard.still_wanted(&name)) {
+                            if result.is_ok() && superseded() {
                                 let _ = resp.send(Err(PlayerError::Playback(AUTOMATIC_RECONNECT_SUPERSEDED.to_string())));
                                 continue;
                             }
@@ -5910,38 +5920,65 @@ fn schedule_player_reconnect(
     tokio::spawn(async move {
         tokio::time::sleep(backoff).await;
         if !recovery.still_wanted(&device_name) {
-            tracing::info!("cancelled automatic reconnect after playback hand-off");
+            tracing::info!("cancelled automatic reconnect after recovery intent changed");
             reconnect_in_flight.store(false, Ordering::Release);
             return;
         }
+        let health_probe = recovery.health_probe.clone();
+        let mutation_seq = recovery.mutation_seq.clone();
+        let captured_seq = recovery.captured_seq;
+        let resume = if recovery.passive { None } else { resume };
         let (resp, rx) = oneshot::channel();
-        let sent = player_tx
-            .send(PlayerCommand::Reconnect {
-                name: device_name,
-                resume,
-                recovery: Some(recovery),
-                resp,
-            })
-            .await;
-        if sent.is_ok() {
-            match tokio::time::timeout(Duration::from_secs(10), rx).await {
-                Ok(Ok(Ok(_))) => tracing::info!("player auto-reconnect succeeded"),
+        let timeout = if health_probe.is_some() {
+            PLAYER_HEALTH_RECONNECT_TIMEOUT
+        } else {
+            Duration::from_secs(10)
+        };
+        let outcome = tokio::time::timeout(timeout, async {
+            let _ = player_tx
+                .send(PlayerCommand::Reconnect {
+                    name: device_name,
+                    resume,
+                    recovery: Some(recovery),
+                    resp,
+                })
+                .await;
+            rx.await
+        })
+        .await;
+        if let Some(state) = health_probe
+            .and_then(|state| state.upgrade())
+            .filter(|_| mutation_seq.load(Ordering::Acquire) == captured_seq)
+        {
+            let mut health = state.player_health.lock();
+            match &outcome {
+                Ok(Ok(Ok(_))) => health.consecutive_failures = 0,
                 Ok(Ok(Err(PlayerError::Playback(message))))
-                    if message == AUTOMATIC_RECONNECT_SUPERSEDED =>
-                {
-                    tracing::info!("automatic reconnect cancelled after playback intent changed");
+                    if message == AUTOMATIC_RECONNECT_SUPERSEDED => {}
+                _ => {
+                    health.consecutive_failures = health.consecutive_failures.saturating_add(1);
+                    health.gave_up = matches!(&outcome, Ok(Ok(Err(PlayerError::Auth(_)))))
+                        || health.consecutive_failures >= PLAYER_RECONNECT_GIVE_UP_AFTER;
                 }
-                Ok(Ok(Err(err))) => {
-                    tracing::warn!(
-                        error = %player_error_for_display(&err),
-                        "player auto-reconnect failed"
-                    );
-                }
-                Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "player auto-reconnect response dropped")
-                }
-                Err(_) => tracing::warn!("player auto-reconnect timed out"),
             }
+        }
+        match outcome {
+            Ok(Ok(Ok(_))) => tracing::info!("player auto-reconnect succeeded"),
+            Ok(Ok(Err(PlayerError::Playback(message))))
+                if message == AUTOMATIC_RECONNECT_SUPERSEDED =>
+            {
+                tracing::info!("automatic reconnect cancelled after playback intent changed");
+            }
+            Ok(Ok(Err(err))) => {
+                tracing::warn!(
+                    error = %player_error_for_display(&err),
+                    "player auto-reconnect failed"
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "player auto-reconnect response dropped")
+            }
+            Err(_) => tracing::warn!("player auto-reconnect timed out"),
         }
         reconnect_in_flight.store(false, Ordering::Release);
     });
@@ -9944,24 +9981,156 @@ redirect_uri = "http://127.0.0.1:8888/callback"
     }
 
     #[test]
-    fn auto_reconnect_decision_covers_active_inflight_and_giveup() {
+    fn auto_reconnect_decision_covers_eligibility_inflight_and_giveup() {
         use super::{should_auto_reconnect_player, PLAYER_RECONNECT_GIVE_UP_AFTER};
 
-        // Down + active + idle + under the ceiling → reconnect.
         assert!(should_auto_reconnect_player(false, true, false, 0));
-        // Healthy session → never reconnect.
         assert!(!should_auto_reconnect_player(true, true, false, 0));
-        // Not the active device (handed off to a phone) → leave it alone.
         assert!(!should_auto_reconnect_player(false, false, false, 0));
-        // A reconnect already in flight → don't stack another.
         assert!(!should_auto_reconnect_player(false, true, true, 0));
-        // Hit the give-up ceiling → stop until a user transport re-registers.
         assert!(!should_auto_reconnect_player(
             false,
             true,
             false,
             PLAYER_RECONNECT_GIVE_UP_AFTER
         ));
+    }
+
+    async fn disconnected_player_for_health_probe(
+        error: Option<PlayerError>,
+    ) -> (Arc<DaemonState>, spotuify_player::backends::mock::CallLog) {
+        let provider = Arc::new(FakeProvider::new());
+        let (mut backend, events) =
+            spotuify_player::backends::mock::MockPlayerBackend::new_for_provider(
+                provider.id().clone(),
+                provider.uri_scheme().clone(),
+            );
+        if let Some(error) = error {
+            backend.prime_register_device_error(error);
+        }
+        let calls = backend.call_log();
+        let runtime = ProviderRuntime::with_player(
+            provider.clone(),
+            None,
+            ProviderPlayer::new(Box::new(backend), events),
+            TransportRecovery::EmbeddedPlayer,
+        )
+        .unwrap();
+        let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
+        let state = Arc::new(DaemonState::new_with_providers(registry).await.unwrap());
+        state.providers().await.unwrap();
+        state.set_active_transport_provider(provider.id().clone());
+        assert!(state.embedded_owns_global_transport());
+        assert!(!state.player_is_connected().await);
+        (state, calls)
+    }
+
+    async fn wait_for_health_reconnect(state: &DaemonState) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while state.reconnect_in_flight.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("health reconnect finished");
+    }
+
+    #[tokio::test]
+    async fn idle_health_reconnect_registers_without_resuming_foreign_playback() {
+        use spotuify_core::Device;
+        use spotuify_player::backends::mock::RecordedCall;
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let (state, calls) = disconnected_player_for_health_probe(None).await;
+        let foreign = spotuify_core::Playback {
+            item: Some(MediaItem {
+                uri: "fake:track:track-1".to_string(),
+                ..Default::default()
+            }),
+            is_playing: true,
+            device: Some(Device {
+                id: Some("phone".to_string()),
+                name: "Phone".to_string(),
+                is_active: true,
+                kind: "Smartphone".to_string(),
+                is_restricted: false,
+                volume_percent: None,
+                supports_volume: true,
+            }),
+            ..Default::default()
+        };
+        state
+            .playback_clock
+            .apply_command_result(&foreign, spotuify_core::now_ms());
+        state.set_we_are_active(false);
+        let health = state.probe_player_health(1000).await;
+        assert_eq!(health.reconnect_attempts, 1);
+        assert_eq!(health.current_backoff_ms, 5000);
+        wait_for_health_reconnect(&state).await;
+
+        assert!(state.player_is_connected().await);
+        let observed = calls.snapshot();
+        assert!(observed
+            .iter()
+            .any(|call| matches!(call, RecordedCall::RegisterDevice(_))));
+        assert!(!observed.iter().any(|call| matches!(
+            call,
+            RecordedCall::PlayUri { .. } | RecordedCall::PlayContext(_)
+        )));
+        assert_eq!(state.snapshot_playback().device, foreign.device);
+        assert!(state.snapshot_playback().is_playing);
+        assert!(!state.is_we_are_active());
+        shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn idle_health_reconnect_stops_on_auth_error_or_failure_ceiling() {
+        use spotuify_player::backends::mock::RecordedCall;
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        for (error, prior_failures) in [
+            (PlayerError::Auth("credentials rejected".to_string()), 0),
+            (
+                PlayerError::Network("connection refused".to_string()),
+                super::PLAYER_RECONNECT_GIVE_UP_AFTER - 1,
+            ),
+        ] {
+            let (state, calls) = disconnected_player_for_health_probe(Some(error)).await;
+            state.auth_required.store(true, Ordering::Release);
+            assert_eq!(state.probe_player_health(1000).await.reconnect_attempts, 0);
+            state.auth_required.store(false, Ordering::Release);
+            state.player_health.lock().consecutive_failures = prior_failures;
+            super::schedule_player_reconnect(
+                state.player_tx.clone(),
+                state.reconnect_in_flight.clone(),
+                None,
+                Duration::ZERO,
+                state.configured_device_name(),
+                super::AutomaticReconnectGuard::new(
+                    state.mutation_seq.clone(),
+                    state.we_are_active.clone(),
+                    state.playback_clock.clone(),
+                )
+                .for_health_probe(&state, true),
+            );
+            wait_for_health_reconnect(&state).await;
+
+            let health = state.probe_player_health(2000).await;
+            assert!(health.gave_up);
+            assert_eq!(health.consecutive_failures, prior_failures + 1);
+            assert_eq!(health.reconnect_attempts, 0);
+            assert_eq!(
+                calls
+                    .snapshot()
+                    .iter()
+                    .filter(|call| matches!(call, RecordedCall::RegisterDevice(_)))
+                    .count(),
+                1
+            );
+            shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
+        }
     }
 
     #[test]
@@ -10279,6 +10448,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
     async fn secondary_transport_never_reconnects_default_player_with_foreign_playback() {
         let _guard = crate::ENV_LOCK.lock().await;
         let (_env, state) = test_state().await;
+        let state = Arc::new(state);
         state.providers().await.expect("install fake player");
         state.set_active_transport_provider(
             ProviderId::new("secondary-remote").expect("valid provider id"),
@@ -10309,7 +10479,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             "secondary playback must not schedule the default provider player"
         );
 
-        shutdown_state(state).await;
+        shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use spotuify_core::{
@@ -94,8 +95,39 @@ struct FakeState {
     applied_mutations: HashMap<Uuid, AppliedMutation>,
     next_playlist: u64,
     playback: Playback,
+    progress_anchor_ms: u64,
+    progress_anchored_at: Instant,
     queue: Queue,
     devices: Vec<Device>,
+}
+
+impl FakeState {
+    fn progress_at(&self, now: Instant) -> u64 {
+        let Some(item) = &self.playback.item else {
+            return self.progress_anchor_ms;
+        };
+        let elapsed_ms = if self.playback.is_playing {
+            u64::try_from(now.duration_since(self.progress_anchored_at).as_millis())
+                .unwrap_or(u64::MAX)
+        } else {
+            0
+        };
+        self.progress_anchor_ms
+            .saturating_add(elapsed_ms)
+            .min(item.duration_ms)
+    }
+
+    fn playback_snapshot(&self) -> Playback {
+        Playback {
+            progress_ms: self.progress_at(Instant::now()),
+            ..self.playback.clone()
+        }
+    }
+
+    fn anchor_progress(&mut self, position_ms: u64, now: Instant) {
+        self.progress_anchor_ms = position_ms;
+        self.progress_anchored_at = now;
+    }
 }
 
 impl Default for FakeProvider {
@@ -214,7 +246,6 @@ impl FakeProvider {
                 item: fixture.media.get(&never_too_much).cloned(),
                 device: Some(device.clone()),
                 is_playing: true,
-                progress_ms: 42_000,
                 source: Some(spotuify_core::PlaybackStateSource::RemotePoll),
                 ..Default::default()
             }
@@ -249,6 +280,8 @@ impl FakeProvider {
                 applied_mutations: HashMap::new(),
                 next_playlist: 2,
                 playback,
+                progress_anchor_ms: if compatibility { 42_000 } else { 0 },
+                progress_anchored_at: Instant::now(),
                 queue,
                 devices: vec![device, inactive_device],
             })),
@@ -582,7 +615,7 @@ impl RemoteTransport for FakeProvider {
 
     async fn playback(&self, context: RequestContext) -> ProviderResult<Playback> {
         self.observe("transport.playback", context).await;
-        Ok(self.state.lock().await.playback.clone())
+        Ok(self.state.lock().await.playback_snapshot())
     }
 
     async fn devices(&self, context: RequestContext) -> ProviderResult<Vec<Device>> {
@@ -606,7 +639,7 @@ impl RemoteTransport for FakeProvider {
         let mut state = self.state.lock().await;
         apply_transport(self, &mut state, command)?;
         Ok(TransportOutcome {
-            playback: Some(state.playback.clone()),
+            playback: Some(state.playback_snapshot()),
             queue: Some(state.queue.clone()),
             devices: Some(state.devices.clone()),
         })
@@ -1053,7 +1086,7 @@ fn apply_transport(
                 .find(|device| device.is_active)
                 .cloned();
             state.playback.is_playing = true;
-            state.playback.progress_ms = request.position_ms;
+            state.anchor_progress(request.position_ms, Instant::now());
             state.queue.currently_playing = Some(item);
             state.queue.session_active = true;
             if let Some(uris) = ordered_source {
@@ -1069,23 +1102,34 @@ fn apply_transport(
                 state.queue.items.clear();
             }
         }
-        TransportCommand::Pause => state.playback.is_playing = false,
+        TransportCommand::Pause => {
+            let now = Instant::now();
+            state.anchor_progress(state.progress_at(now), now);
+            state.playback.is_playing = false;
+        }
         TransportCommand::Resume => {
             if state.playback.item.is_none() {
                 return Err(ProviderError::NoActiveDevice);
             }
+            let now = Instant::now();
+            state.anchor_progress(state.progress_at(now), now);
             state.playback.is_playing = true;
         }
         TransportCommand::Next => {
-            if !state.queue.items.is_empty() {
+            let now = Instant::now();
+            if state.queue.items.is_empty() {
+                state.anchor_progress(state.progress_at(now), now);
+            } else {
                 let next = state.queue.items.remove(0);
                 state.playback.item = Some(next.clone());
-                state.playback.progress_ms = 0;
+                state.anchor_progress(0, now);
                 state.queue.currently_playing = Some(next);
             }
         }
-        TransportCommand::Previous => state.playback.progress_ms = 0,
-        TransportCommand::Seek { position_ms } => state.playback.progress_ms = position_ms,
+        TransportCommand::Previous => state.anchor_progress(0, Instant::now()),
+        TransportCommand::Seek { position_ms } => {
+            state.anchor_progress(position_ms, Instant::now())
+        }
         TransportCommand::Volume { percent } => {
             if percent > 100 {
                 return Err(ProviderError::InvalidInput {
@@ -1123,7 +1167,9 @@ fn apply_transport(
                 .iter()
                 .find(|device| device.is_active)
                 .cloned();
-            state.playback.is_playing = play;
+            let now = Instant::now();
+            state.anchor_progress(state.progress_at(now), now);
+            state.playback.is_playing |= play;
         }
     }
     Ok(())
@@ -1314,4 +1360,75 @@ fn all_media_kinds() -> Vec<MediaKind> {
         MediaKind::Artist,
         MediaKind::Playlist,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn playback_progress_advances_freezes_and_survives_transfer() -> ProviderResult<()> {
+        let provider = FakeProvider::new();
+        let context = RequestContext::PLAYBACK_CONTROL;
+        provider
+            .execute(
+                context,
+                TransportCommand::Play(spotuify_core::PlayRequest {
+                    start_uri: ResourceUri::parse("fake:track:track-1").expect("fixture URI"),
+                    source: PlaySource::Single,
+                    device: TransportDevice::Active,
+                    position_ms: 10_000,
+                }),
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let playing = provider.playback(context).await?;
+        assert!(playing.progress_ms > 10_000);
+
+        provider.execute(context, TransportCommand::Pause).await?;
+        let paused = provider.playback(context).await?;
+        assert!(paused.progress_ms >= playing.progress_ms);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            provider.playback(context).await?.progress_ms,
+            paused.progress_ms
+        );
+
+        provider.execute(context, TransportCommand::Resume).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let resumed = provider.playback(context).await?;
+        assert!(resumed.progress_ms > paused.progress_ms);
+        let transferred = provider
+            .execute(
+                context,
+                TransportCommand::Transfer {
+                    device_id: "fake-device-2".to_string(),
+                    play: false,
+                },
+            )
+            .await?
+            .playback
+            .expect("transfer playback snapshot");
+        assert_eq!(
+            transferred.device.and_then(|device| device.id).as_deref(),
+            Some("fake-device-2")
+        );
+        assert!(transferred.progress_ms >= resumed.progress_ms);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(provider.playback(context).await?.progress_ms > transferred.progress_ms);
+
+        let duration_ms = playing.item.expect("fixture item").duration_ms;
+        provider
+            .execute(
+                context,
+                TransportCommand::Seek {
+                    position_ms: duration_ms,
+                },
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(provider.playback(context).await?.progress_ms, duration_ms);
+        Ok(())
+    }
 }
