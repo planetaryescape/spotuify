@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::{server::handle_request, RpcError, RpcRequest, RpcResponse};
+use crate::{server::handle_message, RpcError, RpcRequest, RpcResponse};
 
 pub fn run() -> anyhow::Result<()> {
     let (out_tx, out_rx) = mpsc::channel::<String>();
@@ -49,13 +49,16 @@ pub fn run() -> anyhow::Result<()> {
         };
 
         let response = match serde_json::from_str::<RpcRequest>(&line) {
-            Ok(req) => rt.block_on(handle_request(req)),
-            Err(err) => RpcResponse {
+            Ok(req) => rt.block_on(handle_message(req)),
+            Err(err) => Some(RpcResponse {
                 jsonrpc: "2.0",
                 id: Value::Null,
                 result: None,
                 error: Some(RpcError::invalid_request(format!("parse: {err}"))),
-            },
+            }),
+        };
+        let Some(response) = response else {
+            continue;
         };
 
         match serde_json::to_string(&response) {

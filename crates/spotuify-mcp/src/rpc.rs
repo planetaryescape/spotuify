@@ -16,23 +16,31 @@
 //! but the actual streaming push is wired by the daemon-side adapter
 //! in a follow-up.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use spotuify_core::ProviderCatalog;
 
 use crate::confirm::{decide, Authorized};
 use crate::resources::ResourceCatalogue;
-use crate::tools::{ensure_tool_available, validate_tool_arguments, ToolCatalogue, ToolManifest};
+use crate::tools::{
+    ensure_tool_available, validate_tool_arguments, ToolCatalogue, ToolKind, ToolManifest,
+};
 
 /// One JSON-RPC 2.0 request.
 #[derive(Debug, Deserialize)]
 pub struct RpcRequest {
     pub jsonrpc: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_id")]
     pub id: Option<Value>,
     pub method: String,
     #[serde(default)]
     pub params: Value,
+}
+
+fn deserialize_present_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// One JSON-RPC 2.0 response. We always include `id` (even when null)
@@ -215,6 +223,11 @@ fn tools_list(id: Value, catalog: Option<&ProviderCatalog>) -> RpcResponse {
                 "name": t.name,
                 "description": t.description,
                 "inputSchema": tool_input_schema(t.name, catalog),
+                "annotations": {
+                    "readOnlyHint": t.kind == ToolKind::Read,
+                    "destructiveHint": t.destructive,
+                    "idempotentHint": t.is_idempotent(),
+                },
             })
         })
         .collect();

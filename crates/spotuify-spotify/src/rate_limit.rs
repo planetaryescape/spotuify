@@ -201,8 +201,9 @@ impl BackoffState {
     }
 
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        spotuify_protocol::paths::secure_private_file_if_exists(path)
             .ok()
+            .and_then(|()| std::fs::read_to_string(path).ok())
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
     }
@@ -212,6 +213,7 @@ impl BackoffState {
             std::fs::create_dir_all(parent)?;
         }
         let raw = serde_json::to_string(self).map_err(std::io::Error::other)?;
+        spotuify_protocol::paths::create_private_file(path).map_err(std::io::Error::other)?;
         std::fs::write(path, raw)
     }
 }
@@ -488,6 +490,32 @@ impl RateLimitedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rate_limit_state_is_private_on_save_and_load() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("spotify-rate-limit.json");
+        let mut state = BackoffState::default();
+        state.record_rate_limit("scope", 0, Duration::from_secs(1));
+        state.save(&path).expect("save state");
+        let mode = || {
+            std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(), 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen mode");
+        let loaded = BackoffState::load(&path);
+        assert_eq!(loaded.wait_ms("scope", 0), 1_000);
+        assert_eq!(mode(), 0o600);
+    }
 
     #[tokio::test]
     async fn legacy_cooldown_applies_to_first_party_but_not_dev_app() {

@@ -35,7 +35,12 @@ impl McpProcess {
     }
 
     fn send(&mut self, id: usize, method: &str, params: Value) {
-        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.send_message(
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        );
+    }
+
+    fn send_message(&mut self, request: Value) {
         writeln!(self.stdin.as_mut().expect("stdin open"), "{request}").expect("write request");
     }
 
@@ -106,6 +111,31 @@ async fn assert_disconnected(mut daemon_side: Framed<IpcStream, IpcCodec>) {
         next.is_none(),
         "unexpected frame after disconnect: {next:?}"
     );
+}
+
+#[test]
+fn notifications_produce_no_stdout_lines() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut mcp = McpProcess::spawn(&temp.path().join("absent.sock"));
+    let lines = mcp.stdout_lines();
+
+    mcp.send(1, "initialize", json!({}));
+    for method in [
+        "notifications/initialized",
+        "notifications/cancelled",
+        "ping",
+    ] {
+        mcp.send_message(json!({ "jsonrpc": "2.0", "method": method }));
+    }
+    mcp.send_message(json!({ "jsonrpc": "2.0", "id": null, "method": "ping" }));
+    mcp.send(2, "ping", json!({}));
+    mcp.close_stdin();
+
+    assert!(mcp.wait_for_exit().success());
+    let messages: Vec<Value> = lines.iter().collect();
+    let ids: Vec<_> = messages.iter().map(|line| line["id"].clone()).collect();
+    assert_eq!(ids, [json!(1), Value::Null, json!(2)]);
+    assert_eq!(messages[1]["result"], json!({}));
 }
 
 #[test]

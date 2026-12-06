@@ -20,6 +20,14 @@ use crate::{
     RpcError, RpcRequest, RpcResponse,
 };
 
+pub(crate) async fn handle_message(request: RpcRequest) -> Option<RpcResponse> {
+    if request.jsonrpc != "2.0" {
+        return Some(dispatch(request));
+    }
+    request.id.as_ref()?;
+    Some(handle_request(request).await)
+}
+
 pub async fn handle_request(request: RpcRequest) -> RpcResponse {
     if request.method == "tools/list" {
         let socket = default_socket_path();

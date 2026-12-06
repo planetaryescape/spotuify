@@ -13,7 +13,6 @@ pub mod clock;
 pub mod diagnostics;
 pub mod handler;
 mod handlers;
-pub mod hook_executor;
 pub(crate) mod lastfm_import;
 pub mod logging;
 mod native_playback_cache;

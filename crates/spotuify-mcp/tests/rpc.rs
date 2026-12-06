@@ -7,6 +7,7 @@ use spotuify_core::{
     LibraryCaps, MediaKind, PlaylistCaps, ProviderCaps, ProviderCatalog, ProviderDescriptor,
     ProviderExtrasCaps, ProviderId, SearchCaps, TransportCaps, UriScheme,
 };
+use spotuify_mcp::tools::{ToolCatalogue, ToolKind};
 use spotuify_mcp::{dispatch, rpc::dispatch_with_catalog, RpcRequest};
 
 fn request(method: &str, params: Value, id: i64) -> RpcRequest {
@@ -68,6 +69,50 @@ fn initialize_returns_protocol_version_and_capabilities() {
         Some(true),
         "Phase 6.9 event stream → MCP resource subscription"
     );
+}
+
+#[test]
+fn tools_list_annotations_cover_the_catalogue() {
+    let result = ok_value(request("tools/list", json!({}), 2));
+    let listed = result["tools"].as_array().unwrap();
+    assert_eq!(listed.len(), ToolCatalogue::all().len());
+    let non_idempotent = [
+        "play",
+        "play_uri",
+        "next",
+        "previous",
+        "seek",
+        "bookmark_add",
+        "bookmark_play",
+        "queue_add",
+        "playlist_create",
+        "playlist_add",
+        "playlist_remove",
+        "playlist_remove_occurrences",
+        "radio_start",
+        "analytics_import_lastfm",
+        "undo_last",
+    ];
+    for (entry, tool) in listed.iter().zip(ToolCatalogue::all()) {
+        assert_eq!(entry["name"], tool.name);
+        assert_eq!(
+            entry["annotations"],
+            json!({
+                "readOnlyHint": tool.kind == ToolKind::Read,
+                "destructiveHint": tool.destructive,
+                "idempotentHint": !non_idempotent.contains(&tool.name),
+            }),
+            "{}",
+            tool.name
+        );
+        if tool.kind == ToolKind::Read {
+            assert_eq!(
+                entry["annotations"]["destructiveHint"], false,
+                "{}",
+                tool.name
+            );
+        }
+    }
 }
 
 #[test]

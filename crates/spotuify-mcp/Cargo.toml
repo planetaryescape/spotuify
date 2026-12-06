@@ -21,6 +21,8 @@ tokio-util = { workspace = true }
 futures = { workspace = true }
 dirs = { workspace = true }
 url = { workspace = true }
+sha2 = { workspace = true }
+subtle = "2.6.1"
 
 [dev-dependencies]
 insta = { workspace = true }

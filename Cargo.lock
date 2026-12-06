@@ -5716,8 +5716,10 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "spotuify-core",
  "spotuify-protocol",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5771,6 +5773,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid 1.29.3",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

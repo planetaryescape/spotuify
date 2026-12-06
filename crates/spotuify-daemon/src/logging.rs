@@ -1,12 +1,14 @@
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use chrono::{NaiveDate, Utc};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+
+const LOG_NAME: &str = "spotuify.log";
+const LOG_RETENTION: usize = 7;
 
 /// Phase 13 (P13-A) — log output format. Plaintext is the default;
 /// JSON is opt-in via `SPOTUIFY_LOG_FORMAT=json` or `--log-format json`.
@@ -37,22 +39,10 @@ pub fn init_with_format(format: LogFormat) -> Result<WorkerGuard> {
         .parent()
         .context("log path has no parent directory")?
         .to_path_buf();
-    fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
-    #[cfg(unix)]
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+    spotuify_protocol::paths::ensure_private_dir(&dir)
         .with_context(|| format!("failed to secure {}", dir.display()))?;
 
-    // Daily rotation with a 7-file retention window. The previous
-    // setup used `rolling::never` which left a single growing file —
-    // a 2026-05-17 inspection found a 14 GB log dominated by stale
-    // tantivy file_watcher WARNs from old test temp dirs. Daily files
-    // are named `spotuify.log.YYYY-MM-DD`; older days get deleted
-    // automatically.
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("spotuify.log")
-        .max_log_files(7)
-        .build(&dir)
+    let appender = DailyLog::open(dir.clone(), Utc::now().date_naive())
         .with_context(|| format!("failed to init rolling log at {}", dir.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let filter = resolve_log_filter();
@@ -80,6 +70,80 @@ pub fn init_with_format(format: LogFormat) -> Result<WorkerGuard> {
     Ok(guard)
 }
 
+struct DailyLog {
+    dir: PathBuf,
+    date: NaiveDate,
+    file: fs::File,
+}
+
+impl DailyLog {
+    fn open(dir: PathBuf, date: NaiveDate) -> io::Result<Self> {
+        let path = dir.join(format!("{LOG_NAME}.{}", date.format("%Y-%m-%d")));
+        spotuify_protocol::paths::create_private_file(&path).map_err(io::Error::other)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        if let Err(err) = maintain_log_files(&dir, &path) {
+            eprintln!("failed to maintain logs in {}: {err}", dir.display());
+        }
+        Ok(Self { dir, date, file })
+    }
+}
+
+impl Write for DailyLog {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let today = Utc::now().date_naive();
+        if today != self.date {
+            match Self::open(self.dir.clone(), today) {
+                Ok(next) => *self = next,
+                Err(err) => eprintln!("failed to rotate log in {}: {err}", self.dir.display()),
+            }
+        }
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn maintain_log_files(dir: &Path, active: &Path) -> io::Result<()> {
+    let mut previous = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == active || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let date = name
+            .strip_prefix("spotuify.log.")
+            .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+        if name == LOG_NAME || date.is_some() {
+            previous.push((date, path));
+        }
+    }
+    previous.sort_unstable();
+    let prune = previous.len().saturating_sub(LOG_RETENTION - 1);
+    for (index, (_, path)) in previous.into_iter().enumerate() {
+        if let Err(err) =
+            spotuify_protocol::paths::secure_private_file_if_exists(&path).map_err(io::Error::other)
+        {
+            eprintln!("failed to secure log {}: {err}", path.display());
+        }
+        if index < prune {
+            if let Err(err) = fs::remove_file(&path) {
+                eprintln!("failed to remove old log {}: {err}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the log filter. `SPOTUIFY_LOG` wins; fall back to `RUST_LOG`
 /// (covers installs whose service files set the standard tracing env);
 /// finally a sensible default.
@@ -102,7 +166,7 @@ fn resolve_log_filter() -> EnvFilter {
 }
 
 pub fn log_path() -> Result<PathBuf> {
-    Ok(spotuify_protocol::paths::log_dir().join("spotuify.log"))
+    Ok(spotuify_protocol::paths::log_dir().join(LOG_NAME))
 }
 
 pub fn active_log_path() -> Result<PathBuf> {
@@ -212,6 +276,32 @@ mod tests {
 
     // Process env is shared across parallel tests; serialise env-mutating ones.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    #[test]
+    fn daily_log_creates_private_rotations_and_secures_existing_logs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path();
+        for day in 1..=8 {
+            let path = dir.join(format!("spotuify.log.2026-01-{day:02}"));
+            fs::write(&path, b"existing").expect("write existing log");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("loosen mode");
+        }
+        let date = NaiveDate::from_ymd_opt(2026, 1, 9).expect("log date");
+        let _log = DailyLog::open(dir.to_path_buf(), date).expect("open daily log");
+        assert_eq!(fs::read_dir(dir).expect("read logs").count(), LOG_RETENTION);
+        assert!(!dir.join("spotuify.log.2026-01-02").exists());
+        for day in 3..=9 {
+            let path = dir.join(format!("spotuify.log.2026-01-{day:02}"));
+            let mode = fs::metadata(path)
+                .expect("log metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 
     #[test]
     fn read_tail_handles_missing_empty_and_zero_line_requests() {

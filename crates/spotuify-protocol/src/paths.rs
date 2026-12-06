@@ -279,6 +279,8 @@ pub fn pid_path() -> PathBuf {
 
 #[cfg(unix)]
 pub fn ensure_private_dir(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
     if path.as_os_str().is_empty() {
         anyhow::bail!("private directory path is empty");
     }
@@ -295,7 +297,10 @@ pub fn ensure_private_dir(path: &Path) -> anyhow::Result<()> {
             );
         }
     }
-    std::fs::create_dir_all(path)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
@@ -385,7 +390,9 @@ pub fn secure_private_socket(_path: &Path) -> anyhow::Result<()> {
 pub fn secure_current_instance_dirs() -> anyhow::Result<()> {
     ensure_private_dir(&runtime_dir())?;
     ensure_private_dir(&data_dir())?;
-    ensure_private_dir(&config_dir())?;
+    let config = config_dir();
+    ensure_private_dir(&config)?;
+    ensure_private_dir(&config.join("auth"))?;
     ensure_private_dir(&cache_dir())?;
     ensure_private_dir(&log_dir())?;
     Ok(())
@@ -629,6 +636,9 @@ mod tests {
             let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{} should be private", dir.display());
         }
+        let auth = config.join("auth");
+        let auth_mode = std::fs::metadata(auth).unwrap().permissions().mode() & 0o777;
+        assert_eq!(auth_mode, 0o700);
 
         std::env::remove_var("SPOTUIFY_RUNTIME_DIR");
         std::env::remove_var("SPOTUIFY_DATA_DIR");

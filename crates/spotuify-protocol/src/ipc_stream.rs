@@ -4,10 +4,8 @@
 //! pipes behind the same async read/write stream type so the daemon,
 //! CLI, and MCP bridge share one codec path.
 
-use std::io;
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::{io, path::Path};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -88,68 +86,197 @@ pub async fn connect(path: &Path) -> io::Result<IpcStream> {
         .map(|stream| Box::new(stream) as IpcStream)
 }
 
-// Windows: the named pipe is created with the default security
-// descriptor, which grants access only to the creating user (and
-// admins). A different local user therefore cannot open it, so the
-// per-peer uid check the Unix path performs is unnecessary here.
-// Tightening further (e.g. GetNamedPipeClientProcessId) is deferred.
 #[cfg(windows)]
-pub struct IpcListener {
-    path: PathBuf,
-    pending: tokio::net::windows::named_pipe::NamedPipeServer,
-}
+pub use windows::{connect, IpcListener};
 
 #[cfg(windows)]
-impl IpcListener {
-    pub fn bind(path: &Path) -> io::Result<Self> {
-        let pending = create_server(path)?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            pending,
-        })
+#[allow(unsafe_code)]
+mod windows {
+    use std::io;
+    use std::mem::{size_of, MaybeUninit};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Path, PathBuf};
+    use std::ptr::{null_mut, NonNull};
+    use std::time::Duration;
+
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+    use windows_sys::Win32::Foundation::{BOOL, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE};
+    use windows_sys::Win32::Security::{
+        AddAccessAllowedAce, EqualSid, GetTokenInformation, InitializeAcl,
+        InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser, ACCESS_ALLOWED_ACE,
+        ACL, ACL_REVISION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    use super::IpcStream;
+
+    const ACL_BYTES: usize = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>()
+        + SECURITY_MAX_SID_SIZE as usize;
+    type UserAcl = [u32; ACL_BYTES.div_ceil(size_of::<u32>())];
+
+    pub struct IpcListener {
+        path: PathBuf,
+        pending: NamedPipeServer,
+        acl: UserAcl,
     }
 
-    pub async fn accept(&mut self) -> io::Result<IpcStream> {
-        self.pending.connect().await?;
-        let next = create_server(&self.path)?;
-        let connected = std::mem::replace(&mut self.pending, next);
-        Ok(Box::new(connected))
-    }
-}
+    impl IpcListener {
+        pub fn bind(path: &Path) -> io::Result<Self> {
+            let mut acl = UserAcl::default();
+            with_user_sid(unsafe { GetCurrentProcess() }, |sid| {
+                let acl_ptr = acl.as_mut_ptr().cast();
+                win32_result(unsafe { InitializeAcl(acl_ptr, ACL_BYTES as u32, ACL_REVISION) })?;
+                win32_result(unsafe {
+                    AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS, sid)
+                })
+            })?;
+            let pending = create_server(path, &acl, true)?;
+            Ok(Self {
+                path: path.to_path_buf(),
+                pending,
+                acl,
+            })
+        }
 
-#[cfg(windows)]
-fn create_server(path: &Path) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-    tokio::net::windows::named_pipe::ServerOptions::new()
-        .first_pipe_instance(false)
-        .create(path)
-}
-
-#[cfg(windows)]
-pub async fn connect(path: &Path) -> io::Result<IpcStream> {
-    use tokio::net::windows::named_pipe::ClientOptions;
-
-    const ERROR_FILE_NOT_FOUND: i32 = 2;
-    const ERROR_PIPE_BUSY: i32 = 231;
-    const ATTEMPTS: usize = 20;
-    const DELAY: std::time::Duration = std::time::Duration::from_millis(50);
-
-    for attempt in 0..ATTEMPTS {
-        match ClientOptions::new().open(path) {
-            Ok(client) => return Ok(Box::new(client)),
-            Err(err)
-                if attempt + 1 < ATTEMPTS
-                    && matches!(
-                        err.raw_os_error(),
-                        Some(ERROR_FILE_NOT_FOUND | ERROR_PIPE_BUSY)
-                    ) =>
-            {
-                tokio::time::sleep(DELAY).await;
-            }
-            Err(err) => return Err(err),
+        pub async fn accept(&mut self) -> io::Result<IpcStream> {
+            self.pending.connect().await?;
+            let next = create_server(&self.path, &self.acl, false)?;
+            let connected = std::mem::replace(&mut self.pending, next);
+            Ok(Box::new(connected))
         }
     }
 
-    unreachable!("loop either returns a client or the last open error")
+    fn create_server(path: &Path, acl: &UserAcl, first: bool) -> io::Result<NamedPipeServer> {
+        let mut descriptor = MaybeUninit::<SECURITY_DESCRIPTOR>::uninit();
+        let descriptor = descriptor.as_mut_ptr().cast();
+        win32_result(unsafe {
+            InitializeSecurityDescriptor(descriptor, SECURITY_DESCRIPTOR_REVISION)
+        })?;
+        win32_result(unsafe { SetSecurityDescriptorDacl(descriptor, 1, acl.as_ptr().cast(), 0) })?;
+        let mut attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .create_with_security_attributes_raw(
+                    path,
+                    (&mut attributes as *mut SECURITY_ATTRIBUTES).cast(),
+                )
+        }
+    }
+
+    pub async fn connect(path: &Path) -> io::Result<IpcStream> {
+        const ATTEMPTS: usize = 20;
+        const DELAY: Duration = Duration::from_millis(50);
+
+        for attempt in 0..ATTEMPTS {
+            match ClientOptions::new().open(path) {
+                Ok(client) => {
+                    verify_server_user(client.as_raw_handle())?;
+                    return Ok(Box::new(client));
+                }
+                Err(err)
+                    if attempt + 1 < ATTEMPTS
+                        && err.raw_os_error().is_some_and(|code| {
+                            matches!(code as u32, ERROR_FILE_NOT_FOUND | ERROR_PIPE_BUSY)
+                        }) =>
+                {
+                    tokio::time::sleep(DELAY).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        unreachable!("loop either returns a client or the last open error")
+    }
+
+    fn verify_server_user(pipe: HANDLE) -> io::Result<()> {
+        let mut pid = 0;
+        win32_result(unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) })?;
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        let process = NonNull::new(process).ok_or_else(io::Error::last_os_error)?;
+        let process = unsafe { OwnedHandle::from_raw_handle(process.as_ptr()) };
+        with_user_sid(process.as_raw_handle(), |server_sid| {
+            with_user_sid(unsafe { GetCurrentProcess() }, |current_sid| {
+                if unsafe { EqualSid(server_sid, current_sid) } == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "IPC pipe server belongs to a different Windows user",
+                    ));
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn with_user_sid<T>(
+        process: HANDLE,
+        use_sid: impl FnOnce(PSID) -> io::Result<T>,
+    ) -> io::Result<T> {
+        #[repr(C)]
+        struct TokenUserBuffer {
+            user: TOKEN_USER,
+            sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+        }
+
+        let mut token = null_mut();
+        win32_result(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut user = MaybeUninit::<TokenUserBuffer>::uninit();
+        let mut bytes_written = 0;
+        win32_result(unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                user.as_mut_ptr().cast(),
+                size_of::<TokenUserBuffer>() as u32,
+                &mut bytes_written,
+            )
+        })?;
+        use_sid(unsafe { (*user.as_ptr()).user.User.Sid })
+    }
+
+    fn win32_result(result: BOOL) -> io::Result<()> {
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[tokio::test]
+        async fn named_pipe_requires_first_instance_and_accepts_same_user_on_each_instance() {
+            let path = PathBuf::from(format!(r"\\.\pipe\spotuify-test-{}", uuid::Uuid::now_v7()));
+            let mut listener = IpcListener::bind(&path).expect("bind first instance");
+            let err = IpcListener::bind(&path)
+                .err()
+                .expect("reject duplicate listener");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+            for value in [42, 43] {
+                let mut client = connect(&path).await.expect("connect as the same user");
+                let mut server = listener.accept().await.expect("accept same user");
+                client.write_all(&[value]).await.expect("write");
+                let mut received = [0];
+                server.read_exact(&mut received).await.expect("read");
+                assert_eq!(received, [value]);
+            }
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

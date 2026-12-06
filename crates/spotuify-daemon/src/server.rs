@@ -1213,6 +1213,8 @@ fn acquire_startup_lock(runtime_dir: &Path) -> Result<std::fs::File> {
     // would yield `\\.\pipe\daemon.lock`, which cannot be opened as a
     // regular file.
     let lock_path = runtime_dir.join("daemon.lock");
+    spotuify_protocol::paths::create_private_file(&lock_path)
+        .with_context(|| format!("failed to secure daemon lock {}", lock_path.display()))?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -1244,6 +1246,8 @@ fn write_daemon_pid_file() -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
+    spotuify_protocol::paths::create_private_file(&pid_path)
+        .with_context(|| format!("failed to secure daemon pid file {}", pid_path.display()))?;
     std::fs::write(pid_path, std::process::id().to_string())?;
     Ok(())
 }

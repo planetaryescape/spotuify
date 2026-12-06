@@ -11,8 +11,9 @@ use spotuify_core::{
     PlaybackSource, RequestContext, SearchRequest, SkipReason, QUALIFICATION_RULE_VERSION,
 };
 use spotuify_protocol::{
-    AnalyticsImportRunStatus, AnalyticsImportSummary, AnalyticsImportUndoSummary, DaemonEvent,
-    ExportTarget, ResponseData, SearchScopeData, UnresolvedScrobble,
+    redact_sensitive_text, AnalyticsImportRunStatus, AnalyticsImportSummary,
+    AnalyticsImportUndoSummary, DaemonEvent, ExportTarget, ResponseData, SearchScopeData,
+    UnresolvedScrobble,
 };
 use spotuify_store::{ImportRunFinalCounts, NewExternalScrobble, Store};
 use uuid::Uuid;
@@ -104,27 +105,18 @@ pub(crate) async fn import_lastfm(
     {
         Ok(fetched) => fetched,
         Err(err) => {
+            let message =
+                record_import_failure((!dry_run).then(|| state.store()), &run_id, counts, &err)
+                    .await;
             emit_import_progress(
                 &state,
                 &run_id,
                 &username,
                 "failed",
                 counts,
-                Some(err.to_string()),
+                Some(message.clone()),
             );
-            if !dry_run {
-                let _ = state
-                    .store()
-                    .finish_import_run(
-                        &run_id,
-                        "failed",
-                        counts.into(),
-                        None,
-                        Some(&err.to_string()),
-                    )
-                    .await;
-            }
-            return Err(err);
+            return Err(anyhow::anyhow!(message));
         }
     };
 
@@ -254,6 +246,21 @@ pub(crate) async fn import_lastfm(
     };
     emit_import_progress(&state, &run_id, &username, "completed", counts, None);
     Ok(ResponseData::AnalyticsImportSummary { summary })
+}
+
+async fn record_import_failure(
+    store: Option<&Store>,
+    run_id: &str,
+    counts: ImportCounts,
+    error: &anyhow::Error,
+) -> String {
+    let message = redact_sensitive_text(&error.to_string());
+    if let Some(store) = store {
+        let _ = store
+            .finish_import_run(run_id, "failed", counts.into(), None, Some(&message))
+            .await;
+    }
+    message
 }
 
 pub(crate) async fn import_status(store: &Store, run_id: String) -> Result<ResponseData> {
@@ -594,7 +601,7 @@ impl LastfmClient {
                     Ok(page) => return Ok(page),
                     Err(err) => last_err = Some(err),
                 },
-                Ok(Err(err)) => last_err = Some(err.into()),
+                Ok(Err(err)) => last_err = Some(err.without_url().into()),
                 Err(_) => last_err = Some(anyhow::anyhow!("Last.fm request timed out")),
             }
             let sleep_ms = 250_u64.saturating_mul(1 << attempt);
@@ -606,7 +613,7 @@ impl LastfmClient {
 
 async fn parse_lastfm_response(resp: reqwest::Response) -> Result<LastfmPage> {
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
+    let body = resp.text().await.map_err(reqwest::Error::without_url)?;
     if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         bail!("retryable Last.fm HTTP {status}: {body}");
     }
@@ -807,6 +814,28 @@ mod tests {
     use super::*;
     use wiremock::matchers::{method, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn import_failure_redacts_api_key_before_persistence() {
+        let store = Store::in_memory().await.expect("store");
+        store
+            .create_import_run("failed-run", LASTFM_PROVIDER, "alice", None, None, false)
+            .await
+            .expect("create import run");
+        let error = anyhow::anyhow!("Last.fm request failed: api_key=placeholder-query");
+        let message =
+            record_import_failure(Some(&store), "failed-run", ImportCounts::default(), &error)
+                .await;
+
+        let persisted: String = sqlx::query_scalar(
+            "SELECT error FROM analytics_import_runs WHERE run_id = 'failed-run' AND state = 'failed'",
+        )
+        .fetch_one(store.reader())
+        .await
+        .expect("read persisted error");
+        assert_eq!(persisted, message);
+        assert_eq!(persisted, "Last.fm request failed: <redacted>");
+    }
 
     #[test]
     fn parses_extended_recent_tracks_and_skips_nowplaying_later() {

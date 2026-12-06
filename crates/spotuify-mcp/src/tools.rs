@@ -31,6 +31,37 @@ pub struct Tool {
     pub destructive: bool,
 }
 
+impl Tool {
+    pub(crate) fn is_idempotent(&self) -> bool {
+        match self.kind {
+            ToolKind::Read | ToolKind::Mercury | ToolKind::Analytics => true,
+            ToolKind::Ops => self.name == "ops_log",
+            ToolKind::Transport => matches!(
+                self.name,
+                "pause"
+                    | "resume"
+                    | "playback_speed_set"
+                    | "eq_set"
+                    | "viz_style_set"
+                    | "theme_set"
+                    | "volume"
+                    | "shuffle"
+                    | "repeat"
+            ),
+            ToolKind::Destructive => matches!(
+                self.name,
+                "bookmark_delete"
+                    | "transfer_device"
+                    | "playlist_unfollow"
+                    | "playlist_set_image"
+                    | "library_save"
+                    | "library_unsave"
+                    | "analytics_import_undo"
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
