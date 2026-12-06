@@ -1795,3 +1795,66 @@ concrete path.
 `playlist unfollow` now waits for the daemon's terminal result, like the
 playlist writes in D-056. A rate-limited delete exits non-zero with the retry
 time. Before, it printed `ok: true` while `ops log` recorded the failure.
+
+### D-060: MCP tool hints come from the catalogue and notifications return no JSON-RPC body (2026-12-07)
+
+`tools/list` derives `readOnlyHint`, `destructiveHint`, and `idempotentHint`
+from the tool catalogue. `seek` is non-idempotent because it accepts relative
+offsets. Playlist removal is non-idempotent because a repeat can remove another
+occurrence.
+
+MCP dispatch treats a message as a notification when `id` is absent. A
+notification produces zero stdout lines over stdio and HTTP 202 with an empty
+body over HTTP. An explicit `"id": null` keeps its existing response.
+
+Daily log rotation opens each file through `create_private_file` so log files
+start at mode `0600` on Unix while keeping UTC rotation and seven-file
+retention.
+
+### D-061: Idle embedded sessions repair passively without reclaiming playback (2026-12-07)
+
+Extends D-044. When the embedded librespot session drops while idle, the health
+loop repairs the session passively with bounded backoff from 5 seconds to 30
+seconds. Recovery stops after five failures or on credential rejection.
+
+Passive repair clears saved native playback before registration so librespot
+does not load a saved track or take playback from another device. Active
+recovery keeps saved state and checks ownership again before resuming.
+
+Each transport command calls the embedded reconnect path at most once. If
+reconnect fails because Spotify rejected credentials and the Web API fallback
+also fails, the daemon preserves the `spotuify login` diagnosis.
+
+### D-062: Startup binds IPC before rebuilding search and library reads paginate (2026-12-07)
+
+The daemon binds its IPC socket before rebuilding a missing or out-of-sync
+Tantivy index. The search writer serializes startup and manual rebuilds while
+searches read the last committed index. Full rebuilds scan SQLite in
+primary-key order and commit once.
+
+Migration v34 backfills and indexes library sort keys, with triggers that keep
+provider and name aligned with `media_items`. Ties break by URI.
+
+`Request::LibraryList` accepts a serde-defaulted `offset` and caps single IPC
+requests at 2,000 items. The CLI pages automatically and retries smaller pages
+if a response approaches the 16 MiB IPC frame limit. Maintenance commands
+(`reindex`, `sync`, and `analytics rebuild`) share the daemon's 600-second IPC
+timeout.
+
+### D-063: Playlist-add undo stores confirmed positions and eviction runs under the sync lock (2026-12-07)
+
+The daemon activates a `playlist add` reversal plan only after the provider
+confirms the write and returns its new version token. The plan records the
+exact added positions so `ops undo` removes only the added copies and keeps
+earlier duplicates. `--force` skips the provider version precondition while
+keeping the saved positions. Older records without saved positions direct the
+user to `playlist remove-at`.
+
+`playlist unfollow` and `ops undo` of `playlist create` evict the playlist row,
+its items, and its search document under the provider sync lock before emitting
+`PlaylistsChanged`. If local cleanup fails after remote deletion succeeds, the
+reconciliation path repairs the cache.
+
+Ambiguous playlist names return an error listing every matching URI and name.
+`playlist unfollow --dry-run` previews the resolved playlist and cached track
+count.
