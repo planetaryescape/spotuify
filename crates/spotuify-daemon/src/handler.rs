@@ -1805,8 +1805,8 @@ pub(crate) async fn undo_single(
     // gap, which took a tokio worker out of the pool for the
     // duration of a full `/me/playlists` paginated fetch — a foot-gun
     // when a sync burst already had other workers busy on writes.
-    let current_version_token = match crate::undo::version_token_check_target(&plan) {
-        Some((playlist_id, _)) => {
+    let current_version_token = match (force, crate::undo::version_token_check_target(&plan)) {
+        (false, Some((playlist_id, _))) => {
             let playlist_id = playlist_id.to_string();
             match provider_playlist_resource(state, &playlist_id).await {
                 Ok((provider, resource)) => {
@@ -1831,7 +1831,7 @@ pub(crate) async fn undo_single(
                 }
             }
         }
-        None => None,
+        _ => None,
     };
     if let Err(error) =
         crate::undo::check_version_token(&plan, |_id| current_version_token.clone(), force)
@@ -1839,11 +1839,14 @@ pub(crate) async fn undo_single(
         return match error {
             crate::undo::UndoError::VersionTokenMismatch {
                 stored, current, ..
-            } => Err(ProviderError::VersionConflict {
-                expected: Some(stored),
-                actual: (!current.is_empty()).then_some(current),
-            }
-            .into()),
+            } => Err(with_undo_conflict_hint(
+                ProviderError::VersionConflict {
+                    expected: Some(stored),
+                    actual: (!current.is_empty()).then_some(current),
+                }
+                .into(),
+                force,
+            )),
             error => Err(error.into()),
         };
     }
@@ -1865,7 +1868,7 @@ pub(crate) async fn undo_single(
     }
 
     // Execute the reversal via Spotify Web API.
-    let applied = match apply_reversal(state, &plan, provider_mutation_id).await {
+    let applied = match apply_reversal(state, &plan, provider_mutation_id, force).await {
         Ok(applied) => applied,
         Err(mut err) => {
             if let Some(partial) = err.downcast_mut::<PartialMutationError>() {
@@ -1883,7 +1886,7 @@ pub(crate) async fn undo_single(
                     op.operation_id,
                 ));
             }
-            return Err(err);
+            return Err(with_undo_conflict_hint(err, force));
         }
     };
 
@@ -1927,12 +1930,31 @@ pub(crate) async fn undo_single(
     Ok(UndoOutcome::Applied)
 }
 
+fn with_undo_conflict_hint(error: anyhow::Error, force: bool) -> anyhow::Error {
+    let hint = match error.downcast_ref::<ProviderError>() {
+        Some(ProviderError::VersionConflict { .. }) if !force => {
+            "Inspect the current playlist order. If the saved positions still apply, retry with `--force`."
+        }
+        Some(ProviderError::VersionConflict { .. }) => {
+            "Inspect the current playlist before retrying."
+        }
+        Some(ProviderError::InvalidInput { field, .. }) if field == "position" => {
+            "Inspect the current playlist. The saved positions may have changed."
+        }
+        _ => return error,
+    };
+    let message = format!("{error}. {hint}");
+    error.context(message)
+}
+
 pub(crate) async fn apply_reversal(
     state: &std::sync::Arc<DaemonState>,
     plan: &spotuify_protocol::ReversalPlan,
     mutation_id: uuid::Uuid,
+    force: bool,
 ) -> anyhow::Result<Option<AppliedProviderMutation>> {
     use spotuify_protocol::ReversalPlan as P;
+    let expected_version = |version: &Option<String>| if force { None } else { version.clone() };
     match plan {
         P::TransferToPriorDevice {
             device_id,
@@ -1982,22 +2004,24 @@ pub(crate) async fn apply_reversal(
         P::PlaylistRemoveTracks {
             playlist_id,
             uris,
+            positions,
             version_token,
         } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
             let items = uris
                 .iter()
-                .map(|uri| {
+                .zip(positions)
+                .map(|(uri, position)| {
                     Ok(PlaylistItemRef {
                         uri: ResourceUri::parse(uri)?,
-                        positions: vec![],
+                        positions: vec![*position],
                     })
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
             let mutation = Mutation::PlaylistRemove {
                 playlist_uri,
                 items,
-                expected_version: version_token.clone(),
+                expected_version: expected_version(version_token),
             };
             apply_checked_reversal(provider.as_ref(), mutation_id, &mutation)
                 .await
@@ -2021,7 +2045,7 @@ pub(crate) async fn apply_reversal(
             let mutation = Mutation::PlaylistAdd {
                 playlist_uri,
                 items,
-                expected_version: version_token.clone(),
+                expected_version: expected_version(version_token),
             };
             apply_checked_reversal(provider.as_ref(), mutation_id, &mutation)
                 .await
@@ -2029,10 +2053,26 @@ pub(crate) async fn apply_reversal(
         }
         P::PlaylistDelete { playlist_id } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
-            let mutation = Mutation::PlaylistUnfollow { playlist_uri };
-            apply_checked_reversal(provider.as_ref(), mutation_id, &mutation)
+            let mutation = Mutation::PlaylistUnfollow {
+                playlist_uri: playlist_uri.clone(),
+            };
+            let applied = apply_checked_reversal(provider.as_ref(), mutation_id, &mutation).await?;
+            crate::handlers::playlists::evict_cached_playlist(state, provider.id(), &playlist_uri)
                 .await
-                .map(Some)
+                .map_err(|error| {
+                    provider_mutation_reconciliation_required_after_local_failure(
+                        applied.provider.clone(),
+                        mutation,
+                        &applied.receipt,
+                        error,
+                    )
+                })?;
+            state.emit_event(DaemonEvent::PlaylistsChanged {
+                action: "playlist-unfollow".to_string(),
+                playlist: Some(playlist_uri.as_uri()),
+                provider: Some(applied.provider.clone()),
+            });
+            Ok(Some(applied))
         }
         P::PlaylistReorder {
             playlist_id,
@@ -2047,7 +2087,7 @@ pub(crate) async fn apply_reversal(
                 range_start: *range_start,
                 insert_before: *insert_before,
                 range_length: *range_length,
-                expected_version: version_token.clone(),
+                expected_version: expected_version(version_token),
             };
             apply_checked_reversal(provider.as_ref(), mutation_id, &mutation)
                 .await
@@ -13809,6 +13849,277 @@ redirect_uri = "http://127.0.0.1:8888/callback"
     }
 
     #[tokio::test]
+    async fn playlist_add_undo_restores_items_and_can_override_version_drift() {
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
+        let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
+        let state = Arc::new(
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
+                .await
+                .unwrap(),
+        );
+        let playlist = ResourceUri::parse("fake-a:playlist:playlist-1").unwrap();
+        let episode = "fake-a:episode:episode-1".to_string();
+        let before = provider_playlist_uris(&provider, &playlist).await;
+        let duplicate = before[0].clone();
+
+        for (added, drift) in [
+            (vec![episode.clone()], false),
+            (vec![duplicate.clone(), duplicate.clone()], false),
+            (vec![duplicate.clone()], true),
+        ] {
+            let response = dispatch_with_mutation(
+                state.clone(),
+                Request::PlaylistAddItems {
+                    playlist: playlist.as_uri(),
+                    uris: added.clone(),
+                    provider: None,
+                },
+                Some(OperationSource::Cli),
+                Some(MutationId::new_v7()),
+            )
+            .await
+            .unwrap();
+            let receipt_id = pending_receipt(&response);
+            assert_eq!(
+                wait_for_receipt(&state, receipt_id).await,
+                ReceiptStatus::Confirmed
+            );
+            assert_eq!(
+                provider_playlist_uris(&provider, &playlist).await,
+                [before.clone(), added.clone()].concat()
+            );
+            let operation = state
+                .store()
+                .list_operations(20, None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|operation| operation.receipt_id == Some(receipt_id))
+                .unwrap();
+            let post_version = provider
+                .playlist(RequestContext::FOREGROUND, &playlist)
+                .await
+                .unwrap()
+                .unwrap()
+                .version_token;
+            assert_eq!(
+                operation.reversal_plan,
+                Some(spotuify_protocol::ReversalPlan::PlaylistRemoveTracks {
+                    playlist_id: playlist.as_uri(),
+                    positions: (before.len()..before.len() + added.len())
+                        .map(|position| u32::try_from(position).unwrap())
+                        .collect(),
+                    uris: added,
+                    version_token: post_version.clone(),
+                })
+            );
+            let undo = |force| {
+                dispatch_with_mutation(
+                    state.clone(),
+                    Request::OpsUndo {
+                        operation_id: Some(operation.operation_id),
+                        dry_run: false,
+                        force,
+                        bulk_since_ms: None,
+                    },
+                    Some(OperationSource::Cli),
+                    Some(MutationId::new_v7()),
+                )
+            };
+            let mut expected = before.clone();
+            if drift {
+                provider
+                    .apply_mutation(
+                        RequestContext::FOREGROUND,
+                        uuid::Uuid::now_v7(),
+                        &Mutation::PlaylistAdd {
+                            playlist_uri: playlist.clone(),
+                            items: vec![PlaylistInsertion {
+                                uri: ResourceUri::parse(&episode).unwrap(),
+                                position: None,
+                            }],
+                            expected_version: post_version,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let error = undo(false).await.unwrap_err();
+                assert!(matches!(
+                    error.downcast_ref::<ProviderError>(),
+                    Some(ProviderError::VersionConflict { .. })
+                ));
+                assert!(error.to_string().contains("--force"));
+                expected.push(episode.clone());
+            }
+            assert!(matches!(
+                undo(drift).await.unwrap(),
+                ResponseData::OperationUndoResult { succeeded: 1, .. }
+            ));
+            assert_eq!(provider_playlist_uris(&provider, &playlist).await, expected);
+        }
+
+        state.shutdown_search().await;
+        state.shutdown_player().await;
+    }
+
+    #[tokio::test]
+    async fn playlist_unfollow_and_create_undo_evict_local_playlist_data() {
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let provider = Arc::new(FakeProvider::isolated("fake-a").unwrap());
+        let selected = Arc::new(FakeProvider::isolated("fake-b").unwrap());
+        let state = Arc::new(
+            DaemonState::new_with_ram_index(registry(provider.clone(), selected))
+                .await
+                .unwrap(),
+        );
+        let ResponseData::PlaylistCreate { receipt } = dispatch_with_mutation(
+            state.clone(),
+            Request::PlaylistCreate {
+                name: "Focus".into(),
+                description: None,
+                uris: vec!["fake-a:track:track-1".into()],
+                provider: None,
+            },
+            Some(OperationSource::Cli),
+            Some(MutationId::new_v7()),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected playlist create receipt");
+        };
+        let cached = state
+            .store()
+            .list_provider_playlists(10, Some(provider.id()))
+            .await
+            .unwrap();
+        assert_eq!(
+            cached
+                .iter()
+                .find(|item| item.id == receipt.playlist_uri)
+                .unwrap()
+                .tracks_total,
+            1
+        );
+        let created = state
+            .store()
+            .list_operations(10, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|operation| operation.receipt_id == receipt.receipt_id)
+            .unwrap();
+
+        for (playlist, name, request) in [
+            (
+                "fake-a:playlist:playlist-1".to_string(),
+                "Fake Favorites",
+                Request::PlaylistUnfollow {
+                    playlist: "fake-a:playlist:playlist-1".into(),
+                    provider: None,
+                },
+            ),
+            (
+                receipt.playlist_uri,
+                "Focus",
+                Request::OpsUndo {
+                    operation_id: Some(created.operation_id),
+                    dry_run: false,
+                    force: false,
+                    bulk_since_ms: None,
+                },
+            ),
+        ] {
+            dispatch(
+                state.clone(),
+                Request::PlaylistTracks {
+                    playlist: playlist.clone(),
+                    wait: true,
+                    provider: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+            let entries = state
+                .store()
+                .list_media_for_index(100, 0, Some(provider.id().as_str()))
+                .await
+                .unwrap();
+            state
+                .search()
+                .apply_batch(spotuify_search::SearchUpdateBatch {
+                    entries,
+                    removed_uris: Vec::new(),
+                })
+                .await
+                .unwrap();
+            assert!(state.store().playlist_items_count(&playlist).await.unwrap() > 0);
+            assert!(state
+                .search()
+                .search(name, SearchScopeData::Playlist, 10)
+                .await
+                .unwrap()
+                .iter()
+                .any(|hit| hit.uri == playlist));
+
+            let response = dispatch_with_mutation(
+                state.clone(),
+                request,
+                Some(OperationSource::Cli),
+                Some(MutationId::new_v7()),
+            )
+            .await
+            .unwrap();
+            if matches!(response, ResponseData::Mutation { .. }) {
+                assert_eq!(
+                    wait_for_receipt(&state, pending_receipt(&response)).await,
+                    ReceiptStatus::Confirmed
+                );
+            } else {
+                assert!(matches!(
+                    response,
+                    ResponseData::OperationUndoResult { succeeded: 1, .. }
+                ));
+            }
+            let ResponseData::Playlists { playlists } = dispatch(
+                state.clone(),
+                Request::PlaylistsList { provider: None },
+                None,
+            )
+            .await
+            .unwrap() else {
+                panic!("expected playlist list");
+            };
+            assert!(playlists
+                .iter()
+                .all(|item| item.id != playlist && item.name != name));
+            assert_eq!(
+                state.store().playlist_items_count(&playlist).await.unwrap(),
+                0
+            );
+            assert!(state
+                .store()
+                .media_items_by_uris(std::slice::from_ref(&playlist))
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(state
+                .search()
+                .search(name, SearchScopeData::Playlist, 10)
+                .await
+                .unwrap()
+                .iter()
+                .all(|hit| hit.uri != playlist));
+        }
+
+        state.shutdown_search().await;
+        state.shutdown_player().await;
+    }
+
+    #[tokio::test]
     async fn playlist_remove_undo_uses_exact_positions_and_rejects_later_version_drift() {
         let _guard = crate::ENV_LOCK.lock().await;
         let _env = TestEnv::new();
@@ -16693,6 +17004,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             Some(spotuify_protocol::ReversalPlan::PlaylistRemoveTracks {
                 playlist_id: playlist.as_uri(),
                 uris: vec![first.as_uri(), second.as_uri()],
+                positions: vec![2, 3],
                 version_token: None,
             }),
             None,
@@ -17507,6 +17819,7 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             ReversalPlan::PlaylistRemoveTracks {
                 playlist_id: playlist_uri.clone(),
                 uris: vec![playlist_item_uri],
+                positions: vec![1],
                 version_token: None,
             },
             20,

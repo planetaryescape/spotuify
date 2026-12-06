@@ -43,6 +43,9 @@ pub enum UndoError {
 
     #[error("missing reversal plan for reversible op {operation_id}")]
     MissingReversalPlan { operation_id: String },
+
+    #[error("Undo for operation {operation_id} needs exact playlist positions. Inspect the playlist and remove the added rows with `spotuify playlist remove-at`.")]
+    MissingPlaylistPositions { operation_id: String },
 }
 
 /// Validate that an operation is eligible for undo. Pure logic — no
@@ -67,6 +70,16 @@ pub fn validate_undoable(op: &Operation) -> Result<(), UndoError> {
         return Err(UndoError::MissingReversalPlan {
             operation_id: op.operation_id.to_string(),
         });
+    }
+    if let Some(ReversalPlan::PlaylistRemoveTracks {
+        uris, positions, ..
+    }) = &op.reversal_plan
+    {
+        if positions.is_empty() || uris.len() != positions.len() {
+            return Err(UndoError::MissingPlaylistPositions {
+                operation_id: op.operation_id.to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -293,6 +306,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_playlist_add_without_positions_is_not_undoable() {
+        let op = op_succeeded_with(
+            serde_json::from_str(
+                r#"{"kind":"playlist_remove_tracks","playlist_id":"list-1","uris":["spotify:track:1"],"snapshot_id":"previous"}"#,
+            )
+            .unwrap(),
+            PreState::PlaylistAdd {
+                playlist_id: "list-1".into(),
+                version_token: Some("previous".into()),
+                added_uris: vec!["spotify:track:1".into()],
+            },
+        );
+        assert!(matches!(
+            validate_undoable(&op),
+            Err(UndoError::MissingPlaylistPositions { .. })
+        ));
+    }
+
+    #[test]
     fn already_undone_op_is_not_undoable() {
         let mut op = op_succeeded_with(
             ReversalPlan::QueueRemove {
@@ -313,6 +345,7 @@ mod tests {
         let plan = ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "list-1".into(),
             uris: vec!["spotify:track:1".into()],
+            positions: vec![0],
             version_token: Some("snap-A".into()),
         };
         assert_eq!(
@@ -335,6 +368,7 @@ mod tests {
         let plan = ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "list-1".into(),
             uris: vec![],
+            positions: vec![],
             version_token: Some("snap-A".into()),
         };
         assert!(check_version_token(&plan, |_| Some("snap-A".into()), false).is_ok());
@@ -345,6 +379,7 @@ mod tests {
         let plan = ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "list-1".into(),
             uris: vec![],
+            positions: vec![],
             version_token: Some("snap-A".into()),
         };
         let err = check_version_token(&plan, |_| Some("snap-B".into()), false)
@@ -361,6 +396,7 @@ mod tests {
         let plan = ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "list-1".into(),
             uris: vec![],
+            positions: vec![],
             version_token: Some("snap-A".into()),
         };
         assert!(check_version_token(&plan, |_| Some("snap-B".into()), true).is_ok());
@@ -371,6 +407,7 @@ mod tests {
         let plan = ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "list-1".into(),
             uris: vec![],
+            positions: vec![],
             version_token: Some("snap-A".into()),
         };
         let err = check_version_token(&plan, |_| None, false)
@@ -389,6 +426,7 @@ mod tests {
             ReversalPlan::PlaylistRemoveTracks {
                 playlist_id: "list-1".into(),
                 uris: vec!["spotify:track:1".into()],
+                positions: vec![0],
                 version_token: Some("s".into()),
             },
             ReversalPlan::PlaylistAddAtPositions {

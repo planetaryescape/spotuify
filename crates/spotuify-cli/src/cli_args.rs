@@ -538,6 +538,8 @@ pub enum PlaylistCommand {
     Unfollow {
         /// Playlist ID, URI, or exact name.
         playlist: String,
+        #[arg(long, help = "Show the playlist without unfollowing it")]
+        dry_run: bool,
         /// Commit the unfollow without an interactive prompt.
         #[arg(long)]
         yes: bool,

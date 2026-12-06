@@ -149,7 +149,7 @@ impl IpcClient {
                     },
                     Some(Err(err)) => bail!("{}", describe_ipc_failure(&err.to_string())),
                     None => bail!(
-                        "Connection closed. Restart the daemon after upgrading: spotuify daemon restart"
+                        "Daemon connection closed unexpectedly. Retry or run `spotuify daemon restart`."
                     ),
                 }
             }
@@ -171,7 +171,7 @@ impl IpcClient {
                 },
                 Some(Err(err)) => bail!("{}", describe_ipc_failure(&err.to_string())),
                 None => bail!(
-                    "Connection closed. Restart the daemon after upgrading: spotuify daemon restart"
+                    "Daemon connection closed unexpectedly. Retry or run `spotuify daemon restart`."
                 ),
             }
         }

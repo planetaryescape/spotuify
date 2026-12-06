@@ -50,6 +50,7 @@ fn reversal_plan_round_trips_every_variant() {
         ReversalPlan::PlaylistRemoveTracks {
             playlist_id: pid.clone(),
             uris: vec!["spotify:track:1".into(), "spotify:track:2".into()],
+            positions: vec![3, 4],
             version_token: snap.clone(),
         },
         ReversalPlan::PlaylistAddAtPositions {
@@ -374,6 +375,7 @@ fn operation_row_serde_round_trip() {
         reversal_plan: Some(ReversalPlan::PlaylistRemoveTracks {
             playlist_id: "playlist-1".into(),
             uris: vec!["spotify:track:1".into()],
+            positions: vec![3],
             version_token: Some("snap".into()),
         }),
         pre_state: Some(PreState::PlaylistAdd {

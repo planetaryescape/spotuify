@@ -1616,6 +1616,20 @@ impl Store {
             .await
     }
 
+    pub async fn evict_playlist(&self, uri: &str) -> Result<()> {
+        let mut tx = self.writer.begin().await?;
+        sqlx::query("DELETE FROM playlists WHERE uri = ?")
+            .bind(uri)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM media_items WHERE uri = ? AND kind = 'playlist'")
+            .bind(uri)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Replace one provider's authoritative playlist listing. An empty slice
     /// is authoritative and removes only that provider's cached playlists.
     pub async fn replace_provider_playlists_bulk(

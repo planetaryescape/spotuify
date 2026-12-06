@@ -2416,10 +2416,11 @@ pub async fn ipc_playlist(command: crate::PlaylistCommand) -> Result<()> {
         }
         crate::PlaylistCommand::Unfollow {
             playlist,
+            dry_run,
             yes,
             provider,
             format,
-        } => ipc_playlist_unfollow(&playlist, yes, provider, format).await,
+        } => ipc_playlist_unfollow(&playlist, dry_run, yes, provider, format).await,
         crate::PlaylistCommand::SetImage {
             playlist,
             file,
@@ -2496,6 +2497,7 @@ async fn ipc_playlist_set_image(
 
 async fn ipc_playlist_unfollow(
     playlist: &str,
+    dry_run: bool,
     yes: bool,
     provider: Option<String>,
     format: OutputFormat,
@@ -2504,6 +2506,9 @@ async fn ipc_playlist_unfollow(
     let resolved =
         daemon_playlist_and_require(playlist, &router, ResourceCapability::PlaylistUnfollow)
             .await?;
+    if dry_run {
+        return output::print_playlists(std::slice::from_ref(&resolved), format);
+    }
     if !yes {
         confirm_playlist_unfollow(&resolved)?;
     }
@@ -2546,36 +2551,60 @@ async fn ipc_playlist_create(
     provider: Option<String>,
     format: OutputFormat,
 ) -> Result<()> {
+    let candidates = read_playlist_candidates(from).map_err(|error| {
+        provider_error(
+            spotuify_protocol::IpcErrorKind::InvalidRequest,
+            format!("Invalid --from JSONL. {error:#}"),
+        )
+    })?;
     let router = ProviderRouter::load(provider).await?;
     router.require("playlist creation", |caps| caps.playlists.create)?;
     crate::agent_playlists::ensure_playlist_create_allowed(dry_run, yes)?;
-    let raw = read_input(from)?;
-    let candidates = crate::agent_playlists::parse_candidates_jsonl(&raw)?;
-    let preview = crate::agent_playlists::build_playlist_preview(name, &candidates);
-    let uris = crate::agent_playlists::selected_track_uris(&candidates);
+    let mut preview = crate::agent_playlists::build_playlist_preview(name, &candidates);
+    let uris = preview.mutation.add_uris.clone();
     let uris = router.resolve_many(uris, vec![MediaKind::Track]).await?;
     if dry_run {
-        // A zero-candidate plan still gets a preview; the empty-URI bail below
-        // only guards the real create.
-        return match daemon_request(Request::PlaylistCreatePreview {
+        match daemon_request(Request::PlaylistCreatePreview {
             name: name.to_string(),
             description: None,
-            uris,
+            uris: uris.clone(),
             provider: router.request_provider(),
         })
         .await
         {
-            Ok(ResponseData::Playlists { playlists }) if playlists.is_empty() => {
-                output::print_playlist_preview(&preview, format)
+            Ok(ResponseData::Playlists { playlists }) if playlists.is_empty() => {}
+            Ok(_) => return unexpected_response(),
+            Err(error) if is_catalog_compat_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+        for (track, uri) in preview.tracks.iter_mut().zip(&uris) {
+            if track.name == track.uri || track.name.is_empty() || track.subtitle.is_empty() {
+                let provider = router.provider_for_resource(uri)?;
+                if let Ok(ResponseData::SearchResults { items }) = daemon_request(Request::Search {
+                    query: uri.clone(),
+                    scope: SearchScopeData::Track,
+                    source: SearchSourceData::Local,
+                    limit: 20,
+                    provider,
+                    kinds: None,
+                    sort: None,
+                })
+                .await
+                {
+                    if let Some(item) = items.into_iter().find(|item| item.uri == *uri) {
+                        if track.name == track.uri || track.name.is_empty() {
+                            track.name = item.name;
+                        }
+                        if track.subtitle.is_empty() {
+                            track.subtitle = item.subtitle;
+                        }
+                    }
+                }
             }
-            Ok(_) => unexpected_response(),
-            // A legacy daemon predates the preview request; render the old
-            // local preview instead of failing dry-run.
-            Err(error) if is_catalog_compat_error(&error) => {
-                output::print_playlist_preview(&preview, format)
-            }
-            Err(error) => Err(error),
-        };
+            track.uri.clone_from(uri);
+        }
+        preview.mutation.add_uris = uris;
+        return output::print_playlist_preview(&preview, format);
     }
     if uris.is_empty() {
         anyhow::bail!("no resolved track URIs to add");
@@ -2593,6 +2622,19 @@ async fn ipc_playlist_create(
         }
         _ => unexpected_response(),
     }
+}
+
+fn read_playlist_candidates(
+    from: &Path,
+) -> Result<Vec<crate::agent_playlists::ResolvedTrackCandidate>> {
+    let raw = read_input(from)?;
+    for (index, line) in raw.lines().enumerate() {
+        let line = line.trim_start();
+        if !line.is_empty() && !line.starts_with('{') {
+            anyhow::bail!("Expected a candidate object on line {}.", index + 1);
+        }
+    }
+    crate::agent_playlists::parse_candidates_jsonl(&raw)
 }
 
 pub async fn ipc_library(command: crate::LibraryCommand) -> Result<()> {
@@ -3025,6 +3067,13 @@ pub async fn ipc_reminder(command: crate::ReminderCommand) -> Result<()> {
             .await?
             {
                 ResponseData::ReminderCreated { reminder } => {
+                    if reminder.anchor_at_ms < reminder.created_at_ms {
+                        if reminder.recurrence.is_recurring() {
+                            eprintln!("Warning: --at is in the past. The reminder will trigger at the next scheduled occurrence.");
+                        } else {
+                            eprintln!("Warning: --at is in the past. The reminder will trigger immediately.");
+                        }
+                    }
                     output::print_reminders(std::slice::from_ref(&reminder), format)
                 }
                 _ => unexpected_response(),
@@ -5801,6 +5850,7 @@ mod tests {
                     create: true,
                     add: true,
                     remove: true,
+                    unfollow: true,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -5839,6 +5889,18 @@ mod tests {
                 Ok(ResponseData::Playlists {
                     playlists: Vec::new(),
                 })
+            }
+            Request::Search {
+                query,
+                source: SearchSourceData::Local,
+                scope: SearchScopeData::Track,
+                provider: Some(provider),
+                ..
+            } if query == "owner:track:one" && provider.as_str() == "owner" => {
+                observed_for_daemon.lock().unwrap().push("cached-track");
+                let mut item = media_item(&query, "Cached track", 1_000);
+                item.subtitle = "Cached artist".to_string();
+                Ok(ResponseData::SearchResults { items: vec![item] })
             }
             Request::PlaylistItemsPreview {
                 playlist,
@@ -5917,10 +5979,24 @@ mod tests {
         )
         .await
         .expect("playlist remove dry-run must use the daemon preview command");
+        ipc_playlist_unfollow(
+            "owner:playlist:focus",
+            true,
+            false,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect("playlist unfollow dry-run must only resolve the playlist");
 
         assert_eq!(
             *observed.lock().unwrap(),
-            ["create-preview", "add-preview", "remove-preview"]
+            [
+                "create-preview",
+                "cached-track",
+                "add-preview",
+                "remove-preview"
+            ]
         );
     }
 

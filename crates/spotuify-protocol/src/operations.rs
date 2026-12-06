@@ -347,6 +347,8 @@ pub enum ReversalPlan {
     PlaylistRemoveTracks {
         playlist_id: String,
         uris: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        positions: Vec<u32>,
         #[serde(rename = "snapshot_id", alias = "version_token")]
         version_token: Option<String>,
     },

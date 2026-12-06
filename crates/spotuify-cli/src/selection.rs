@@ -184,21 +184,36 @@ fn split_ids(input: &str) -> Vec<String> {
 }
 
 pub fn resolve_playlist(playlists: &[Playlist], value: &str) -> Result<Playlist> {
-    let value_id = ResourceUri::parse(value)
-        .ok()
-        .map_or_else(|| value.to_string(), |uri| uri.bare_id().to_string());
-    playlists
+    let resource = ResourceUri::parse(value).ok();
+    if let Some(playlist) = playlists.iter().find(|playlist| playlist.id == value) {
+        return Ok(playlist.clone());
+    }
+    if let Some(playlist) = playlists.iter().find(|playlist| {
+        match (resource.as_ref(), ResourceUri::parse(&playlist.id).ok()) {
+            (Some(value), Some(id)) => value == &id,
+            (Some(value), None) => value.bare_id() == playlist.id,
+            (None, Some(id)) => id.bare_id() == value,
+            (None, None) => false,
+        }
+    }) {
+        return Ok(playlist.clone());
+    }
+    let matches = playlists
         .iter()
-        .find(|playlist| {
-            let playlist_id = ResourceUri::parse(&playlist.id)
-                .ok()
-                .map_or_else(|| playlist.id.clone(), |uri| uri.bare_id().to_string());
-            playlist.id == value
-                || value_id == playlist_id
-                || playlist.name.eq_ignore_ascii_case(value)
-        })
-        .cloned()
-        .with_context(|| format!("no playlist matching `{value}`"))
+        .filter(|playlist| playlist.name.eq_ignore_ascii_case(value))
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [] => bail!("no playlist matching `{value}`"),
+        [playlist] => Ok((*playlist).clone()),
+        _ => {
+            let candidates = matches
+                .iter()
+                .map(|playlist| format!("- {} ({})", playlist.id, playlist.name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            bail!("Multiple playlists match `{value}`. Use a playlist URI.\n{candidates}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,9 +275,11 @@ fn parse_duration_ms(value: &str) -> Result<u64> {
     } else {
         (value, 1_000)
     };
-    let amount = number
-        .parse::<u64>()
-        .with_context(|| format!("invalid seek duration `{value}`; try +15s or -30s"))?;
+    let amount = number.parse::<u64>().with_context(|| {
+        format!(
+            "Invalid seek duration `{value}`. Use whole seconds (90 or 90s), minutes (2m), or milliseconds (500ms). Prefix with + or - to seek relative to the current position."
+        )
+    })?;
     Ok(amount.saturating_mul(multiplier))
 }
 
@@ -294,6 +311,42 @@ mod tests {
             parse_seek_input("2m").unwrap(),
             SeekInput::Absolute(120_000)
         );
+        let error = parse_seek_input("99h").unwrap_err().to_string();
+        for example in ["90s", "2m", "500ms", "relative"] {
+            assert!(error.contains(example), "{error}");
+        }
+    }
+
+    #[test]
+    fn playlist_resolution_requires_a_uri_for_ambiguous_names() {
+        let first = Playlist {
+            id: "music:playlist:abc".into(),
+            name: "Favorites".into(),
+            owner: String::new(),
+            tracks_total: 0,
+            image_url: None,
+            version_token: None,
+        };
+        let second = Playlist {
+            id: "music:playlist:def".into(),
+            name: "FAVORITES".into(),
+            ..first.clone()
+        };
+        assert_eq!(
+            resolve_playlist(std::slice::from_ref(&first), "favorites").unwrap(),
+            first
+        );
+        let playlists = [first.clone(), second.clone()];
+        let error = resolve_playlist(&playlists, "favorites")
+            .unwrap_err()
+            .to_string();
+        for playlist in &playlists {
+            assert!(error.contains(&format!("{} ({})", playlist.id, playlist.name)));
+            assert_eq!(
+                resolve_playlist(&playlists, &playlist.id).unwrap(),
+                *playlist
+            );
+        }
     }
 
     #[test]

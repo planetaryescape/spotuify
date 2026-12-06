@@ -85,6 +85,7 @@ pub(crate) async fn dispatch(
                 spawn_provider_playlists_refresh(state.clone(), provider_id);
                 return Ok(ResponseData::Playlists { playlists: cached });
             }
+            let _guard = playlist_cache_write_guard(&state, &provider_id).await;
             let playlists = collect_playlists(provider.clone(), RequestContext::FOREGROUND).await?;
             let playlists = normalize_provider_playlist_list(provider.as_ref(), playlists)?;
             cache_playlists(&state, &provider_id, &playlists).await;
@@ -125,6 +126,7 @@ pub(crate) async fn dispatch(
             }
 
             reject_if_auth_blocked(&state, Some(&provider_id)).await?;
+            let cache_guard = playlist_cache_write_guard(&state, &provider_id).await;
             let (selected_provider, resolved, playlist_uri) = resolve_provider_playlist(
                 &state,
                 &playlist,
@@ -133,6 +135,7 @@ pub(crate) async fn dispatch(
             )
             .await?;
             cache_playlists(&state, &provider_id, std::slice::from_ref(&resolved)).await;
+            drop(cache_guard);
             let items = match collect_playlist_items(
                 selected_provider.clone(),
                 playlist_uri.clone(),
@@ -188,52 +191,101 @@ pub(crate) async fn dispatch(
             {
                 return Ok(replay);
             }
+            let lane_guard = match mutation_lane {
+                Some(lane) => Some(lane.lock_owned().await),
+                None => None,
+            };
+            if let Some(replay) =
+                replay_existing_optimistic_mutation(&state, mutation_id, &request_json).await?
+            {
+                return Ok(replay);
+            }
             let (selected_provider, resolved, playlist_uri, items) =
                 preflight_playlist_add_request(&state, &playlist, &uris, provider.as_ref()).await?;
+            let caps = selected_provider.capabilities().playlists;
+            let can_undo = caps.version_tokens && caps.remove && resolved.version_token.is_some();
+            let positions = if can_undo {
+                (0..items.len())
+                    .map(|offset| {
+                        u32::try_from(resolved.tracks_total.saturating_add(offset as u64)).map_err(
+                            |_| ProviderError::InvalidInput {
+                                field: "playlist".to_string(),
+                                message: "playlist position exceeds the supported range"
+                                    .to_string(),
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            let pre_state = spotuify_protocol::PreState::PlaylistAdd {
+                playlist_id: resolved.id.clone(),
+                version_token: resolved.version_token.clone(),
+                added_uris: uris.clone(),
+            };
             let state_for = state.clone();
-            let subject_uris = uris.clone();
             let provider_mutation_id = mutation_id.map_or_else(Uuid::now_v7, |id| id.0);
             spawn_optimistic_mutation(
                 &state,
                 OperationKind::PlaylistAdd,
                 operation_source,
-                subject_uris,
+                uris.clone(),
                 "playlist-add",
                 request_json.clone(),
-                // Initial values are placeholders; synchronous preflight has
-                // already resolved the authoritative provider playlist. The
-                // body persists that captured version in the real plan.
+                Some(pre_state.clone()),
+                Some(spotuify_protocol::ReversalPlan::NotReversible {
+                    reason: if can_undo {
+                        "playlist add reversal awaits the provider's post-mutation version"
+                    } else {
+                        "provider cannot verify and remove the added playlist items"
+                    }
+                    .to_string(),
+                }),
                 None,
-                None,
-                mutation_lane,
                 mutation_id,
                 move |op_id| async move {
+                    let _lane_guard = lane_guard;
                     let provider_id = selected_provider.id().clone();
-                    let version_token = resolved.version_token.clone();
-                    let pre_state = spotuify_protocol::PreState::PlaylistAdd {
-                        playlist_id: resolved.id.clone(),
-                        version_token: version_token.clone(),
-                        added_uris: uris.clone(),
+                    let mutation = Mutation::PlaylistAdd {
+                        playlist_uri,
+                        items,
+                        expected_version: resolved.version_token,
                     };
-                    let plan = spotuify_protocol::ReversalPlan::PlaylistRemoveTracks {
-                        playlist_id: resolved.id.clone(),
-                        uris: uris.clone(),
-                        version_token,
-                    };
-                    state_for
-                        .store()
-                        .update_operation_plan(op_id, Some(&pre_state), Some(&plan))
-                        .await?;
-                    apply_provider_mutation(
+                    let receipt = apply_provider_mutation(
                         selected_provider,
                         provider_mutation_id,
-                        Mutation::PlaylistAdd {
-                            playlist_uri,
-                            items,
-                            expected_version: resolved.version_token.clone(),
-                        },
+                        mutation.clone(),
                     )
                     .await?;
+                    if can_undo {
+                        let version_token = receipt.version_token.clone().ok_or_else(|| {
+                            provider_mutation_reconciliation_required_after_local_failure(
+                                provider_id.clone(),
+                                mutation.clone(),
+                                &receipt,
+                                "provider omitted the required post-mutation playlist version",
+                            )
+                        })?;
+                        let plan = spotuify_protocol::ReversalPlan::PlaylistRemoveTracks {
+                            playlist_id: resolved.id.clone(),
+                            uris,
+                            positions,
+                            version_token: Some(version_token),
+                        };
+                        state_for
+                            .store()
+                            .activate_operation_reversal_plan(op_id, &pre_state, &plan)
+                            .await
+                            .map_err(|error| {
+                                provider_mutation_reconciliation_required_after_local_failure(
+                                    provider_id.clone(),
+                                    mutation,
+                                    &receipt,
+                                    error,
+                                )
+                            })?;
+                    }
                     let message = format!("Added items to {}", resolved.name);
                     state_for.emit_event(DaemonEvent::PlaylistsChanged {
                         action: "playlist-add".to_string(),
@@ -497,6 +549,8 @@ pub(crate) async fn dispatch(
                             );
                             return Err(error);
                         }
+                        playlist.tracks_total =
+                            playlist.tracks_total.saturating_add(uris_for.len() as u64);
                     }
                     cache_playlists(&state_for, &provider_id, std::slice::from_ref(&playlist))
                         .await;
@@ -565,14 +619,25 @@ pub(crate) async fn dispatch(
                 mutation_id,
                 move |_op_id| async move {
                     let provider_id = selected_provider.id().clone();
-                    apply_provider_mutation(
+                    let mutation = Mutation::PlaylistUnfollow {
+                        playlist_uri: playlist_uri.clone(),
+                    };
+                    let receipt = apply_provider_mutation(
                         selected_provider,
                         provider_mutation_id,
-                        Mutation::PlaylistUnfollow {
-                            playlist_uri: playlist_uri.clone(),
-                        },
+                        mutation.clone(),
                     )
                     .await?;
+                    evict_cached_playlist(&state_for, &provider_id, &playlist_uri)
+                        .await
+                        .map_err(|error| {
+                            provider_mutation_reconciliation_required_after_local_failure(
+                                provider_id.clone(),
+                                mutation,
+                                &receipt,
+                                error,
+                            )
+                        })?;
                     let message = format!("Unfollowed playlist {}", resolved.name);
                     state_for.emit_event(DaemonEvent::PlaylistsChanged {
                         action: "playlist-unfollow".to_string(),
@@ -677,6 +742,35 @@ pub(crate) async fn dispatch(
         }
         _ => unreachable!("non-playlists request routed to playlists dispatcher"),
     }
+}
+
+pub(crate) async fn evict_cached_playlist(
+    state: &DaemonState,
+    provider: &spotuify_core::ProviderId,
+    playlist_uri: &ResourceUri,
+) -> anyhow::Result<()> {
+    let _guard = playlist_cache_write_guard(state, provider).await;
+    let uri = playlist_uri.as_uri();
+    state.store().evict_playlist(&uri).await?;
+    state
+        .search()
+        .apply_batch(spotuify_search::SearchUpdateBatch {
+            entries: Vec::new(),
+            removed_uris: vec![uri],
+        })
+        .await
+}
+
+async fn playlist_cache_write_guard(
+    state: &DaemonState,
+    provider: &spotuify_core::ProviderId,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    use spotuify_sync::SyncContext as _;
+    let locks = state.sync_locks_for(
+        provider.as_str(),
+        spotuify_protocol::SyncTargetData::Playlists,
+    );
+    locks[0].clone().lock_owned().await
 }
 
 async fn execute_playlist_remove_plan(
@@ -1710,6 +1804,7 @@ fn spawn_provider_playlists_refresh(
         let Ok(provider) = task_state.provider(&provider_id).await else {
             return;
         };
+        let _guard = playlist_cache_write_guard(&task_state, &provider_id).await;
         match collect_playlists(provider, RequestContext::BACKGROUND_SYNC).await {
             Ok(playlists) if !playlists.is_empty() => {
                 let before = task_state
@@ -1755,6 +1850,7 @@ fn spawn_provider_playlist_items_refresh(
         {
             return;
         }
+        let cache_guard = playlist_cache_write_guard(&task_state, &provider_id).await;
         let Ok((provider, resolved, uri)) = resolve_provider_playlist(
             task_state.as_ref(),
             &playlist,
@@ -1771,6 +1867,7 @@ fn spawn_provider_playlist_items_refresh(
             std::slice::from_ref(&resolved),
         )
         .await;
+        drop(cache_guard);
         match collect_playlist_items(
             provider.clone(),
             uri.clone(),
