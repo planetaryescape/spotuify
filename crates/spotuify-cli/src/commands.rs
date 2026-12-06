@@ -4663,7 +4663,9 @@ mod tests {
                 ));
                 let items: Vec<_> = (expected_offset..expected_offset + count)
                     .map(|row| MediaItem {
-                        uri: format!("spotify:track:{row}"),
+                        uri: ResourceUri::spotify(MediaKind::Track, row.to_string())
+                            .expect("valid track uri")
+                            .to_string(),
                         name: name.clone(),
                         ..Default::default()
                     })
@@ -4693,7 +4695,10 @@ mod tests {
         server.await??;
         assert_eq!(items.len(), 2_501);
         for (row, item) in items.iter().enumerate() {
-            assert_eq!(item.uri, format!("spotify:track:{row}"));
+            let expected_uri = ResourceUri::spotify(MediaKind::Track, row.to_string())
+                .expect("valid track uri")
+                .to_string();
+            assert_eq!(item.uri, expected_uri);
         }
         Ok(())
     }

@@ -109,7 +109,13 @@ mod tests {
         let (search, worker) = SearchServiceHandle::start(SearchIndex::in_memory()?);
         reindex(&store, &search).await?;
         let replacements = (0..1_501)
-            .map(|row| track(&format!("spotify:track:row{row}"), "Replacement", "Artist"))
+            .map(|row| {
+                let uri =
+                    spotuify_core::ResourceUri::spotify(MediaKind::Track, format!("row{row}"))
+                        .expect("valid track uri")
+                        .to_string();
+                track(&uri, "Replacement", "Artist")
+            })
             .collect::<Vec<_>>();
         store.upsert_media_items(&replacements, "spotify").await?;
         store
