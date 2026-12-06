@@ -216,6 +216,7 @@ async fn run_daemon_impl() -> Result<()> {
         .with_context(|| format!("failed to secure {}", socket_path.display()))?;
     write_daemon_pid_file()?;
     tracing::info!(socket = %socket_path.display(), "spotuify daemon listening");
+    state.start_startup_search_rebuild();
 
     let request_semaphore = Arc::new(Semaphore::new(REQUEST_CONCURRENCY_LIMIT));
     let transport_semaphore = Arc::new(Semaphore::new(TRANSPORT_CONCURRENCY_LIMIT));
@@ -989,8 +990,8 @@ async fn guard_ipc_response(
     // (stuck Spotify call, contended lock, hung provider) returns a
     // typed Timeout instead of pinning the connection task forever.
     let deadline = match &payload {
-        IpcPayload::Request(req) => request_deadline(req),
-        _ => DEFAULT_REQUEST_DEADLINE,
+        IpcPayload::Request(req) => spotuify_protocol::ipc_client::request_timeout(req),
+        _ => spotuify_protocol::ipc_client::DEFAULT_REQUEST_TIMEOUT,
     };
 
     let span = tracing::info_span!(
@@ -1110,26 +1111,6 @@ async fn guard_ipc_response(
 /// The daemon's hot-path target is sub-10ms (cache read + clock snapshot);
 /// 250ms is a generous slop for warm caches + a single Spotify call.
 const SLOW_IPC_WARN_MS: u64 = 250;
-
-/// Wall-clock ceiling for a normal request. Well above the warm-cache +
-/// one-Spotify-call path (seconds), so it only ever trips on a genuinely
-/// wedged handler.
-const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
-/// Maintenance requests that legitimately run for minutes (full library
-/// reindex, sync sweep, analytics rebuild). Still bounded so a hung
-/// indexer can't pin a connection forever.
-const MAINTENANCE_REQUEST_DEADLINE: Duration = Duration::from_secs(600);
-
-/// Per-request wall-clock ceiling. Long-running maintenance gets a
-/// generous cap; everything else is held to the tight default.
-fn request_deadline(req: &Request) -> Duration {
-    match req {
-        Request::Reindex | Request::Sync { .. } | Request::AnalyticsRebuild { .. } => {
-            MAINTENANCE_REQUEST_DEADLINE
-        }
-        _ => DEFAULT_REQUEST_DEADLINE,
-    }
-}
 
 async fn drain_connection_tasks(connections: &mut JoinSet<()>, timeout: Duration) {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -1668,6 +1649,168 @@ mod tests {
             acquire_startup_lock(dir.path()).is_ok(),
             "lock must be reacquirable after the previous holder releases it"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn startup_serves_library_ipc_before_rebuilding_fifty_thousand_tracks() -> Result<()> {
+        use spotuify_protocol::{IpcClient, ResponseData};
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let env = TestEnv::new();
+        let _isolated_dirs = StartupTestDirs::new(env._temp.path());
+        let store = spotuify_store::Store::open_default().await?;
+        sqlx::raw_sql(
+            "WITH RECURSIVE tracks(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM tracks WHERE n < 50000)
+             INSERT INTO media_items (uri, provider, kind, name, fetched_at_ms, updated_at_ms)
+             SELECT 'spotify:track:startup' || n, 'spotify', 'track', 'Startup fixture', n, n
+             FROM tracks;
+             INSERT INTO library_items (item_uri, kind, saved, fetched_at_ms)
+             SELECT uri, kind, 1, updated_at_ms FROM media_items;",
+        )
+        .execute(store.writer_for_test())
+        .await?;
+        assert!(!store.index_path().join("meta.json").exists());
+
+        let socket = DaemonState::socket_path();
+        let started = std::time::Instant::now();
+        let exercise = async {
+            let mut client = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Ok(client) = IpcClient::connect_to(&socket).await {
+                        return client;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+            assert!(matches!(
+                client.request(Request::Ping).await?,
+                Response::Ok {
+                    data: ResponseData::Pong
+                }
+            ));
+            eprintln!("startup IPC ping: {:?}", started.elapsed());
+
+            let status = client.request(Request::CacheStatus).await?;
+            let Response::Ok {
+                data: ResponseData::CacheStatus { status },
+            } = status
+            else {
+                anyhow::bail!("unexpected cache status: {status:?}");
+            };
+            assert_eq!(status.index_documents, 0);
+            let excess = client
+                .request(Request::LibraryList {
+                    limit: 5_001,
+                    offset: 0,
+                    provider: None,
+                })
+                .await?;
+            let Response::Error {
+                kind: IpcErrorKind::InvalidRequest,
+                message,
+                ..
+            } = excess
+            else {
+                anyhow::bail!("unexpected library response: {excess:?}");
+            };
+            assert!(
+                message.contains("2000") && message.contains("offset"),
+                "{message}"
+            );
+
+            let page = client
+                .request(Request::LibraryList {
+                    limit: 2,
+                    offset: 2_000,
+                    provider: None,
+                })
+                .await?;
+            let Response::Ok {
+                data: ResponseData::MediaItems { items },
+            } = page
+            else {
+                anyhow::bail!("unexpected library page: {page:?}");
+            };
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.uri.as_str())
+                    .collect::<Vec<_>>(),
+                ["spotify:track:startup48000", "spotify:track:startup47999"],
+            );
+
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let recorded: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM sync_events
+                         WHERE domain = 'search_index_repair/document_count_mismatch'
+                           AND status = 'ok' AND row_count = 50000",
+                    )
+                    .fetch_one(store.reader())
+                    .await?;
+                    if recorded == 1 {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            eprintln!("startup index ready: {:?}", started.elapsed());
+            let indexed = client
+                .request(Request::Search {
+                    query: "startup fixture".to_string(),
+                    scope: spotuify_protocol::SearchScopeData::Track,
+                    source: spotuify_protocol::SearchSourceData::Local,
+                    limit: 5,
+                    provider: None,
+                    kinds: None,
+                    sort: None,
+                })
+                .await?;
+            assert!(matches!(
+                indexed,
+                Response::Ok { data: ResponseData::SearchResults { items } } if items.len() == 5
+            ));
+            client.request(Request::Shutdown).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::try_join!(run_daemon(), exercise)
+        })
+        .await??;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    struct StartupTestDirs;
+
+    #[cfg(unix)]
+    impl StartupTestDirs {
+        fn new(root: &Path) -> Self {
+            std::env::set_var("SPOTUIFY_CONFIG_DIR", root.join("config"));
+            std::env::set_var("SPOTUIFY_CACHE_DIR", root.join("cache"));
+            std::env::set_var("SPOTUIFY_LOG_DIR", root.join("logs"));
+            std::env::set_var("SPOTUIFY_NO_UPDATE_CHECK", "1");
+            std::env::set_var("SPOTUIFY_FAKE_DATASET", "empty");
+            Self
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for StartupTestDirs {
+        fn drop(&mut self) {
+            for key in [
+                "SPOTUIFY_CONFIG_DIR",
+                "SPOTUIFY_CACHE_DIR",
+                "SPOTUIFY_LOG_DIR",
+                "SPOTUIFY_NO_UPDATE_CHECK",
+                "SPOTUIFY_FAKE_DATASET",
+            ] {
+                std::env::remove_var(key);
+            }
+        }
     }
 
     #[tokio::test]

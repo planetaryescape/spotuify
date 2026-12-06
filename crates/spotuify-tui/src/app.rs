@@ -957,6 +957,7 @@ impl RefreshRead {
         match self {
             Self::Playlists => Request::PlaylistsList { provider: None },
             Self::Library => Request::LibraryList {
+                offset: 0,
                 limit: 100,
                 provider: None,
             },

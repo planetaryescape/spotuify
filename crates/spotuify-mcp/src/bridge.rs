@@ -260,6 +260,7 @@ fn translate_with_context(
         "library_list" => {
             let limit = optional_u64(args, "limit").map_or(100, |n| n.min(500) as u32);
             Ok(TranslatedCall::Request(R::LibraryList {
+                offset: 0,
                 limit,
                 provider: parse_provider(args, tool)?,
             }))

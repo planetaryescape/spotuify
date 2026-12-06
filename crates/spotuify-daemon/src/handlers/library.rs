@@ -6,6 +6,7 @@ use spotuify_core::{
     CollectionRequest, LibraryRequest, MediaItem, MediaKind, MusicProvider, Mutation, PageRequest,
     ProviderError, RequestContext, ResourceUri,
 };
+use spotuify_protocol::ipc_client::{LIBRARY_LIST_FRAME_ERROR, LIBRARY_LIST_PAGE_LIMIT};
 use spotuify_protocol::{
     DaemonEvent, MutationId, OperationKind, OperationSource, Request, ResponseData,
 };
@@ -18,6 +19,19 @@ use crate::handlers::playback::{
 };
 use crate::state::DaemonState;
 
+struct LibraryPageBytes(usize);
+
+impl std::io::Write for LibraryPageBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) async fn dispatch(
     state: Arc<DaemonState>,
     request: Request,
@@ -28,14 +42,34 @@ pub(crate) async fn dispatch(
     let request_json = serde_json::to_string(&request).unwrap_or_else(|_| "{}".to_string());
     let mutation_lane = state.mutation_lane(&request).await;
     match request {
-        Request::LibraryList { limit, provider } => {
+        Request::LibraryList {
+            limit,
+            offset,
+            provider,
+        } => {
+            if limit > LIBRARY_LIST_PAGE_LIMIT {
+                return Err(ProviderError::InvalidInput {
+                    field: "limit".to_string(),
+                    message: format!(
+                        "LibraryList allows at most {LIBRARY_LIST_PAGE_LIMIT} items per request. Paginate with offset."
+                    ),
+                }.into());
+            }
             let (provider, _) = state.provider_or_default(provider.as_ref()).await?;
-            Ok(ResponseData::MediaItems {
-                items: state
-                    .store()
-                    .list_library_items(limit, Some(provider.as_str()))
-                    .await?,
-            })
+            let items = state
+                .store()
+                .list_library_items_page(limit, offset, Some(provider.as_str()))
+                .await?;
+            let mut bytes = LibraryPageBytes(0);
+            serde_json::to_writer(&mut bytes, &items)?;
+            if bytes.0 > spotuify_protocol::MAX_IPC_FRAME_BYTES - 256 {
+                return Err(ProviderError::InvalidInput {
+                    field: "limit".to_string(),
+                    message: format!("{LIBRARY_LIST_FRAME_ERROR}. Retry with a smaller limit."),
+                }
+                .into());
+            }
+            Ok(ResponseData::MediaItems { items })
         }
         Request::SavedTracks {
             limit,

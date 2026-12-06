@@ -629,23 +629,19 @@ enum SearchBacking {
     Memory,
 }
 
-async fn open_search_service(store: &Store) -> Result<(SearchServiceHandle, JoinHandle<()>)> {
-    let opened = SearchIndex::open_with_rebuild_status(store.index_path())?;
-    start_search_service(store, opened.index, opened.rebuild).await
-}
-
-async fn start_search_service(
+async fn open_search_service(
     store: &Store,
-    index: SearchIndex,
-    rebuild: Option<SearchIndexRebuild>,
-) -> Result<(SearchServiceHandle, JoinHandle<()>)> {
-    let (search, worker) = SearchServiceHandle::start(index);
-
-    let rebuild = match rebuild {
+) -> Result<(
+    SearchServiceHandle,
+    JoinHandle<()>,
+    Option<SearchIndexRebuild>,
+)> {
+    let opened = SearchIndex::open_with_rebuild_status(store.index_path())?;
+    let rebuild = match opened.rebuild {
         Some(rebuild) => Some(rebuild),
         None => {
             let expected = store.media_items_count(None).await?;
-            let actual = search.num_docs().await?;
+            let actual = opened.index.num_docs();
             (actual != expected).then(|| SearchIndexRebuild {
                 reason: SearchIndexRebuildReason::DocumentCountMismatch,
                 detail: format!(
@@ -654,20 +650,25 @@ async fn start_search_service(
             })
         }
     };
-    let Some(rebuild) = rebuild else {
-        return Ok((search, worker));
-    };
+    let (search, worker) = SearchServiceHandle::start(opened.index);
+    Ok((search, worker, rebuild))
+}
 
+async fn rebuild_startup_search(
+    store: &Store,
+    search: &SearchServiceHandle,
+    rebuild: SearchIndexRebuild,
+) {
     let started_at_ms = spotuify_store::now_ms();
-    let stats = match spotuify_search::reindex::reindex(store, &search).await {
+    let reason = rebuild.reason.as_str();
+    let stats = match spotuify_search::reindex::reindex(store, search).await {
         Ok(stats) => stats,
         Err(err) => {
-            let _ = search.request_shutdown().await;
-            return Err(err).context("failed to repopulate rebuilt search index from cache");
+            tracing::error!(reason, detail = %rebuild.detail, error = %err, "failed to repopulate search index from SQLite cache");
+            return;
         }
     };
-    let reason = rebuild.reason.as_str();
-    tracing::warn!(
+    tracing::info!(
         reason,
         detail = %rebuild.detail,
         indexed = stats.indexed,
@@ -686,8 +687,18 @@ async fn start_search_service(
             "failed to record search index startup repair"
         );
     }
+}
 
-    Ok((search, worker))
+impl DaemonState {
+    pub(crate) fn start_startup_search_rebuild(&self) {
+        if let Some(rebuild) = self.startup_search_rebuild.clone() {
+            let store = self.store.clone();
+            let search = self.search.clone();
+            self.spawn_background("search-startup-rebuild", async move {
+                rebuild_startup_search(&store, &search, rebuild).await;
+            });
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1575,6 +1586,7 @@ pub(crate) struct DaemonState {
     store: Store,
     search: SearchServiceHandle,
     search_worker: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    startup_search_rebuild: Option<SearchIndexRebuild>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
     token_cache: Arc<Mutex<Option<StoredToken>>>,
     auth_sessions: crate::auth_sessions::AuthSessions,
@@ -1862,11 +1874,12 @@ impl DaemonState {
         // surface back, it has to share the same cached token rather
         // than re-reading.
         let _ = &event_tx;
-        let (search, search_worker) = match search_backing {
+        let (search, search_worker, startup_search_rebuild) = match search_backing {
             SearchBacking::Disk => open_search_service(&store).await?,
             #[cfg(test)]
             SearchBacking::Memory => {
-                start_search_service(&store, SearchIndex::in_memory()?, None).await?
+                let (search, worker) = SearchServiceHandle::start(SearchIndex::in_memory()?);
+                (search, worker, None)
             }
         };
 
@@ -2040,6 +2053,7 @@ impl DaemonState {
             store,
             search,
             search_worker: tokio::sync::Mutex::new(Some(search_worker)),
+            startup_search_rebuild,
             background_tasks: StdMutex::new(vec![event_log_worker]),
             token_cache: Arc::new(Mutex::new(None)),
             auth_sessions: crate::auth_sessions::AuthSessions::new(),
@@ -6630,7 +6644,7 @@ on_error = false
 mod search_startup_repair_tests {
     #![allow(clippy::panic, clippy::unwrap_used)]
 
-    use super::open_search_service;
+    use super::{open_search_service, rebuild_startup_search};
     use spotuify_core::{MediaItem, MediaKind, ProviderId};
     use spotuify_protocol::SearchScopeData;
     use spotuify_search::SearchIndex;
@@ -6671,9 +6685,11 @@ mod search_startup_repair_tests {
         std::fs::write(index_path.join("meta.json"), b"corrupt metadata")
             .expect("corrupt metadata");
 
-        let (search, worker) = open_search_service(&store)
+        let (search, worker, rebuild) = open_search_service(&store)
             .await
             .expect("startup search repair");
+        assert_eq!(search.num_docs().await.unwrap(), 0);
+        rebuild_startup_search(&store, &search, rebuild.unwrap()).await;
 
         let hits = search
             .search("luther", SearchScopeData::Track, 10)
@@ -6729,7 +6745,9 @@ mod search_startup_repair_tests {
         // schema recreation and SQLite repopulation.
         drop(SearchIndex::open(&index_path).expect("empty index").index);
 
-        let (search, worker) = open_search_service(&store).await.expect("count repair");
+        let (search, worker, rebuild) = open_search_service(&store).await.expect("count repair");
+        assert_eq!(search.num_docs().await.unwrap(), 0);
+        rebuild_startup_search(&store, &search, rebuild.unwrap()).await;
         assert_eq!(search.num_docs().await.unwrap(), 1);
         let repairs: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sync_events

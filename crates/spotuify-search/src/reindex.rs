@@ -3,38 +3,67 @@ use anyhow::Result;
 use spotuify_protocol::ReindexStats;
 use spotuify_store::Store;
 
-use crate::{SearchServiceHandle, SearchUpdateBatch};
+use crate::{SearchIndex, SearchServiceHandle};
 
 pub async fn reindex(store: &Store, search: &SearchServiceHandle) -> Result<ReindexStats> {
-    search.clear().await?;
+    search.rebuild(store).await
+}
 
-    let batch_size = 500;
+pub(super) fn rebuild(
+    index: &mut SearchIndex,
+    store: &Store,
+    runtime: &tokio::runtime::Handle,
+    response: &tokio::sync::oneshot::Sender<Result<ReindexStats>>,
+) -> Result<ReindexStats> {
+    let staged = stage_documents(index, store, runtime, response);
+    let result = staged.and_then(|indexed| {
+        index.commit()?;
+        let index_documents = index.num_docs();
+        anyhow::ensure!(
+            index_documents == u64::from(indexed),
+            "search reindex count mismatch: indexed {indexed} SQLite rows but Tantivy reports {index_documents} documents"
+        );
+        Ok(ReindexStats {
+            indexed,
+            index_documents,
+        })
+    });
+    if result.is_err() {
+        index.writer.rollback()?;
+    }
+    result
+}
+
+fn stage_documents(
+    index: &mut SearchIndex,
+    store: &Store,
+    runtime: &tokio::runtime::Handle,
+    response: &tokio::sync::oneshot::Sender<Result<ReindexStats>>,
+) -> Result<u32> {
+    let mut snapshot = runtime.block_on(store.reader().begin())?;
+    index.writer.delete_all_documents()?;
+
     let mut indexed = 0;
-    let mut offset = 0;
+    let mut after_uri = String::new();
     loop {
-        let entries = store.list_media_for_index(batch_size, offset, None).await?;
-        if entries.is_empty() {
+        anyhow::ensure!(!response.is_closed(), "search reindex cancelled");
+        let entries = runtime.block_on(Store::list_media_for_reindex(
+            &mut snapshot,
+            &after_uri,
+            500,
+        ))?;
+        let Some(last) = entries.last() else {
             break;
+        };
+        after_uri.clone_from(&last.item.uri);
+        for entry in &entries {
+            index.add_document(entry)?;
         }
         indexed += entries.len() as u32;
-        search
-            .apply_batch(SearchUpdateBatch {
-                entries,
-                removed_uris: Vec::new(),
-            })
-            .await?;
-        offset += batch_size;
     }
 
-    let index_documents = search.num_docs().await?;
-    anyhow::ensure!(
-        index_documents == indexed as u64,
-        "search reindex count mismatch: indexed {indexed} SQLite rows but Tantivy reports {index_documents} documents"
-    );
-    Ok(ReindexStats {
-        indexed,
-        index_documents,
-    })
+    runtime.block_on(snapshot.commit())?;
+    Ok(indexed)
 }
 
 #[cfg(test)]
@@ -42,8 +71,6 @@ mod tests {
     use super::*;
     use spotuify_core::{MediaItem, MediaKind, ProviderId};
     use spotuify_protocol::SearchScopeData;
-
-    use crate::SearchIndex;
 
     #[tokio::test]
     async fn reindex_builds_search_documents_from_sqlite_cache() -> Result<()> {
@@ -69,6 +96,59 @@ mod tests {
         assert_eq!(stats.index_documents, 1);
         let hits = search.search("luther", SearchScopeData::Track, 10).await?;
         assert_eq!(hits[0].uri, "spotify:track:1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reindex_keeps_search_readable_until_the_replacement_commits() -> Result<()> {
+        let store = Store::in_memory().await?;
+        let uri = "spotify:track:existing";
+        store
+            .upsert_media_items(&[track(uri, "Original", "Artist")], "spotify")
+            .await?;
+        let (search, worker) = SearchServiceHandle::start(SearchIndex::in_memory()?);
+        reindex(&store, &search).await?;
+        let replacements = (0..1_501)
+            .map(|row| track(&format!("spotify:track:row{row}"), "Replacement", "Artist"))
+            .collect::<Vec<_>>();
+        store.upsert_media_items(&replacements, "spotify").await?;
+        store
+            .upsert_media_items(&[track(uri, "Replacement", "Artist")], "spotify")
+            .await?;
+        let snapshot_blocker = store.reader().acquire().await?;
+        let next_reindex = tokio::spawn({
+            let store = store.clone();
+            let search = search.clone();
+            async move { reindex(&store, &search).await }
+        });
+        tokio::task::yield_now().await;
+
+        let hits = search
+            .search("original", SearchScopeData::Track, 10)
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert!(search
+            .search("replacement", SearchScopeData::Track, 10)
+            .await?
+            .is_empty());
+        drop(snapshot_blocker);
+
+        let stats = next_reindex.await??;
+        assert_eq!(stats.indexed, 1_502);
+        assert_eq!(stats.index_documents, 1_502);
+        assert!(search
+            .search("original", SearchScopeData::Track, 10)
+            .await?
+            .is_empty());
+        assert_eq!(
+            search
+                .search("replacement", SearchScopeData::Track, 10)
+                .await?
+                .len(),
+            10
+        );
+        search.request_shutdown().await?;
+        worker.await?;
         Ok(())
     }
 

@@ -109,6 +109,20 @@ async fn table_index_signature(store: &Store, table: &str) -> Vec<(String, Optio
 }
 
 async fn downgrade_provider_identity_schema_to_v21(store: &Store) {
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS library_items_copy_media_sort_keys;
+         DROP TRIGGER IF EXISTS media_items_update_library_sort_keys;
+         DROP INDEX IF EXISTS idx_library_items_provider_list;
+         DROP INDEX IF EXISTS idx_library_items_list;
+         DROP INDEX IF EXISTS idx_library_items_freshness;
+         DROP INDEX IF EXISTS idx_media_items_freshness;
+         ALTER TABLE library_items DROP COLUMN media_provider;
+         ALTER TABLE library_items DROP COLUMN media_name;
+         DELETE FROM schema_migrations WHERE version = 34;",
+    )
+    .execute(store.writer_for_test())
+    .await
+    .unwrap();
     sqlx::query("DROP INDEX idx_media_items_provider")
         .execute(store.writer_for_test())
         .await
@@ -475,6 +489,11 @@ async fn test_v21_upgrade_preserves_rows_and_matches_fresh_schema() {
     .await
     .unwrap();
     assert_eq!(library_rows, 1, "media migration must preserve FK children");
+    let library = upgraded
+        .list_library_items(1, Some("spotify"))
+        .await
+        .unwrap();
+    assert_eq!(library[0].name, "Upgrade Track");
     let loaded = upgraded
         .media_items_by_uris(&["spotify:track:track-1".to_string()])
         .await

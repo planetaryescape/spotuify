@@ -5,6 +5,7 @@
 pub mod reindex;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -19,8 +20,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use spotuify_core::ProviderId;
-use spotuify_protocol::SearchScopeData;
-use spotuify_store::IndexedMediaItem;
+use spotuify_protocol::{ReindexStats, SearchScopeData};
+use spotuify_store::{IndexedMediaItem, Store};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -37,6 +38,8 @@ pub struct SearchUpdateBatch {
 #[derive(Clone)]
 pub struct SearchServiceHandle {
     tx: mpsc::Sender<SearchCommand>,
+    reader: Arc<SearchReader>,
+    read_slot: Arc<tokio::sync::Semaphore>,
 }
 
 /// Point operations (search / num_docs / clear / shutdown) should
@@ -67,9 +70,13 @@ pub enum SearchServiceError {
 }
 
 pub struct SearchIndex {
-    index: Index,
-    reader: IndexReader,
+    reader: Arc<SearchReader>,
     writer: IndexWriter,
+}
+
+struct SearchReader {
+    index: Index,
+    tantivy_reader: IndexReader,
     schema: MusicSchema,
 }
 
@@ -121,18 +128,12 @@ enum SearchCommand {
         batch: SearchUpdateBatch,
         resp: oneshot::Sender<Result<()>>,
     },
-    Search {
-        query: String,
-        scope: SearchScopeData,
-        limit: usize,
-        provider: Option<String>,
-        resp: oneshot::Sender<Result<Vec<SearchHit>>>,
+    Rebuild {
+        store: Store,
+        resp: oneshot::Sender<Result<ReindexStats>>,
     },
     Clear {
         resp: oneshot::Sender<Result<()>>,
-    },
-    NumDocs {
-        resp: oneshot::Sender<Result<u64>>,
     },
     Shutdown {
         resp: oneshot::Sender<()>,
@@ -142,6 +143,8 @@ enum SearchCommand {
 impl SearchServiceHandle {
     pub fn start(index: SearchIndex) -> (Self, JoinHandle<()>) {
         let (tx, mut rx) = mpsc::channel::<SearchCommand>(32);
+        let reader = index.reader.clone();
+        let runtime = tokio::runtime::Handle::current();
         let handle = tokio::task::spawn_blocking(move || {
             let mut index = index;
             while let Some(command) = rx.blocking_recv() {
@@ -149,25 +152,14 @@ impl SearchServiceHandle {
                     SearchCommand::ApplyBatch { batch, resp } => {
                         let _ = resp.send(apply_batch(&mut index, batch));
                     }
-                    SearchCommand::Search {
-                        query,
-                        scope,
-                        limit,
-                        provider,
-                        resp,
-                    } => {
-                        let _ = resp.send(index.search_for_provider_label(
-                            &query,
-                            scope,
-                            limit,
-                            provider.as_deref(),
-                        ));
+                    SearchCommand::Rebuild { store, resp } => {
+                        if !resp.is_closed() {
+                            let result = reindex::rebuild(&mut index, &store, &runtime, &resp);
+                            let _ = resp.send(result);
+                        }
                     }
                     SearchCommand::Clear { resp } => {
                         let _ = resp.send(index.clear());
-                    }
-                    SearchCommand::NumDocs { resp } => {
-                        let _ = resp.send(Ok(index.num_docs()));
                     }
                     SearchCommand::Shutdown { resp } => {
                         let _ = resp.send(());
@@ -176,7 +168,14 @@ impl SearchServiceHandle {
                 }
             }
         });
-        (Self { tx }, handle)
+        (
+            Self {
+                tx,
+                reader,
+                read_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            },
+            handle,
+        )
     }
 
     /// Send a command and await its reply under a deadline. Returns the
@@ -190,13 +189,17 @@ impl SearchServiceHandle {
         command: SearchCommand,
         resp_rx: oneshot::Receiver<T>,
     ) -> Result<T, SearchServiceError> {
-        self.tx
-            .send(command)
-            .await
-            .map_err(|err| SearchServiceError::Unavailable(err.to_string()))?;
-        match tokio::time::timeout(op_timeout, resp_rx).await {
+        match tokio::time::timeout(op_timeout, async {
+            self.tx
+                .send(command)
+                .await
+                .map_err(|err| SearchServiceError::Unavailable(err.to_string()))?;
+            resp_rx.await.map_err(|_| SearchServiceError::WorkerStopped)
+        })
+        .await
+        {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(_)) => Err(SearchServiceError::WorkerStopped),
+            Ok(Err(err)) => Err(err),
             Err(_) => {
                 tracing::warn!(
                     op,
@@ -238,15 +241,31 @@ impl SearchServiceHandle {
         limit: usize,
         provider: Option<&ProviderId>,
     ) -> Result<Vec<SearchHit>> {
+        if self.tx.is_closed() {
+            return Err(SearchServiceError::Unavailable("index writer closed".into()).into());
+        }
+        let reader = self.reader.clone();
+        let query = query.to_string();
+        let provider = provider.map(ToString::to_string);
+        tokio::time::timeout(SEARCH_OP_TIMEOUT, async {
+            let slot = self.read_slot.clone().acquire_owned().await?;
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                reader.search_for_provider_label(&query, scope, limit, provider.as_deref())
+            })
+            .await?
+        })
+        .await
+        .map_err(|_| SearchServiceError::Timeout(SEARCH_OP_TIMEOUT, "search"))?
+    }
+
+    async fn rebuild(&self, store: &Store) -> Result<ReindexStats> {
         let (resp_tx, resp_rx) = oneshot::channel();
         self.dispatch(
-            "search",
-            SEARCH_OP_TIMEOUT,
-            SearchCommand::Search {
-                query: query.to_string(),
-                scope,
-                limit,
-                provider: provider.map(ToString::to_string),
+            "reindex",
+            spotuify_protocol::ipc_client::MAINTENANCE_REQUEST_TIMEOUT,
+            SearchCommand::Rebuild {
+                store: store.clone(),
                 resp: resp_tx,
             },
             resp_rx,
@@ -266,14 +285,10 @@ impl SearchServiceHandle {
     }
 
     pub async fn num_docs(&self) -> Result<u64> {
-        let (resp_tx, resp_rx) = oneshot::channel();
-        self.dispatch(
-            "num_docs",
-            SEARCH_OP_TIMEOUT,
-            SearchCommand::NumDocs { resp: resp_tx },
-            resp_rx,
-        )
-        .await?
+        if self.tx.is_closed() {
+            return Err(SearchServiceError::Unavailable("index writer closed".into()).into());
+        }
+        Ok(self.reader.tantivy_reader.searcher().num_docs())
     }
 
     pub async fn request_shutdown(&self) -> Result<()> {
@@ -332,10 +347,12 @@ impl SearchIndex {
             .try_into()?;
         let writer = index.writer(50_000_000)?;
         Ok(Self {
-            index,
-            reader,
+            reader: Arc::new(SearchReader {
+                index,
+                tantivy_reader: reader,
+                schema,
+            }),
             writer,
-            schema,
         })
     }
 
@@ -349,19 +366,23 @@ impl SearchIndex {
             .try_into()?;
         let writer = index.writer(15_000_000)?;
         Ok(Self {
-            index,
-            reader,
+            reader: Arc::new(SearchReader {
+                index,
+                tantivy_reader: reader,
+                schema,
+            }),
             writer,
-            schema,
         })
     }
 
     pub fn index_item(&mut self, entry: &IndexedMediaItem) -> Result<()> {
-        let term = Term::from_field_text(self.schema.uri, &entry.item.uri);
-        self.writer.delete_term(term);
+        self.remove_uri(&entry.item.uri);
+        self.add_document(entry)
+    }
 
+    fn add_document(&mut self, entry: &IndexedMediaItem) -> Result<()> {
         let mut doc = TantivyDocument::new();
-        let schema = &self.schema;
+        let schema = &self.reader.schema;
         doc.add_text(schema.uri, &entry.item.uri);
         doc.add_text(schema.provider, &entry.provider);
         doc.add_text(schema.kind, entry.item.kind.label());
@@ -378,13 +399,13 @@ impl SearchIndex {
     }
 
     pub fn remove_uri(&mut self, uri: &str) {
-        let term = Term::from_field_text(self.schema.uri, uri);
+        let term = Term::from_field_text(self.reader.schema.uri, uri);
         self.writer.delete_term(term);
     }
 
     pub fn commit(&mut self) -> Result<()> {
         self.writer.commit()?;
-        self.reader.reload()?;
+        self.reader.tantivy_reader.reload()?;
         Ok(())
     }
 
@@ -394,7 +415,7 @@ impl SearchIndex {
     }
 
     pub fn num_docs(&self) -> u64 {
-        self.reader.searcher().num_docs()
+        self.reader.tantivy_reader.searcher().num_docs()
     }
 
     pub fn search(
@@ -413,9 +434,12 @@ impl SearchIndex {
         limit: usize,
         provider: Option<&ProviderId>,
     ) -> Result<Vec<SearchHit>> {
-        self.search_for_provider_label(query, scope, limit, provider.map(ProviderId::as_str))
+        self.reader
+            .search_for_provider_label(query, scope, limit, provider.map(ProviderId::as_str))
     }
+}
 
+impl SearchReader {
     fn search_for_provider_label(
         &self,
         query: &str,
@@ -470,7 +494,7 @@ impl SearchIndex {
             Box::new(BooleanQuery::new(clauses))
         };
 
-        let searcher = self.reader.searcher();
+        let searcher = self.tantivy_reader.searcher();
         let top_docs = searcher.search(&*query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut hits = Vec::with_capacity(top_docs.len());
         for (score, doc_address) in top_docs {
@@ -834,35 +858,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn search_times_out_when_worker_never_replies() {
-        // Hold the worker receiver but never drain it: the send buffers
-        // successfully, yet no reply is ever produced — the exact shape
-        // of a wedged Tantivy worker. With the clock paused, the 5s
-        // deadline elapses instantly once the task is idle.
+    async fn search_writer_times_out_when_worker_never_replies() -> Result<()> {
         let (tx, _rx) = mpsc::channel::<SearchCommand>(4);
-        let handle = SearchServiceHandle { tx };
-        let err = handle
-            .search("anything", SearchScopeData::Track, 10)
-            .await
-            .expect_err("search should time out");
+        let handle = SearchServiceHandle {
+            tx,
+            reader: SearchIndex::in_memory()?.reader,
+            read_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+        };
+        let err = handle.clear().await.expect_err("clear should time out");
         assert!(
             err.downcast_ref::<SearchServiceError>()
                 .is_some_and(|e| matches!(e, SearchServiceError::Timeout(..))),
             "expected Timeout, got {err:?}"
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn reports_unavailable_when_worker_channel_is_closed() {
+    async fn reports_unavailable_when_worker_channel_is_closed() -> Result<()> {
         let (tx, rx) = mpsc::channel::<SearchCommand>(4);
         drop(rx);
-        let handle = SearchServiceHandle { tx };
+        let handle = SearchServiceHandle {
+            tx,
+            reader: SearchIndex::in_memory()?.reader,
+            read_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+        };
         let err = handle.num_docs().await.expect_err("should be unavailable");
         assert!(
             err.downcast_ref::<SearchServiceError>()
                 .is_some_and(|e| matches!(e, SearchServiceError::Unavailable(_))),
             "expected Unavailable, got {err:?}"
         );
+        Ok(())
     }
 
     fn track(uri: &str, name: &str, artist: &str) -> MediaItem {

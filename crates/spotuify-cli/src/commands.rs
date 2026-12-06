@@ -2606,13 +2606,9 @@ pub async fn ipc_library(command: crate::LibraryCommand) -> Result<()> {
             router.require("library listing", |caps| {
                 !caps.library.read_kinds.is_empty()
             })?;
-            (
-                Request::LibraryList {
-                    limit,
-                    provider: router.request_provider(),
-                },
-                format,
-            )
+            let items =
+                collect_library_tracks(limit, router.request_provider(), daemon_request).await?;
+            return output::print_media_items(&items, format);
         }
         crate::LibraryCommand::SavedTracks {
             limit,
@@ -2658,6 +2654,62 @@ pub async fn ipc_library(command: crate::LibraryCommand) -> Result<()> {
         ResponseData::SavedTracksPage { items, .. } => output::print_media_items(&items, format),
         _ => unexpected_response(),
     }
+}
+
+async fn collect_library_tracks(
+    limit: u32,
+    provider: Option<ProviderId>,
+    mut request: impl AsyncFnMut(Request) -> Result<ResponseData>,
+) -> Result<Vec<MediaItem>> {
+    use spotuify_protocol::ipc_client::{LIBRARY_LIST_FRAME_ERROR, LIBRARY_LIST_PAGE_LIMIT};
+
+    let mut items: Vec<MediaItem> = Vec::new();
+    let mut offset = 0;
+    let mut page_size = LIBRARY_LIST_PAGE_LIMIT;
+    while offset < limit {
+        let page_limit = page_size.min(limit - offset);
+        let response = request(Request::LibraryList {
+            limit: page_limit,
+            offset,
+            provider: provider.clone(),
+        })
+        .await;
+        let page = match response {
+            Ok(ResponseData::MediaItems { items }) => items,
+            Ok(_) => return unexpected_response(),
+            Err(err)
+                if page_limit > 1
+                    && err.downcast_ref::<DaemonRequestError>().is_some_and(|err| {
+                        err.kind == spotuify_protocol::IpcErrorKind::InvalidRequest
+                            && err.message.contains(LIBRARY_LIST_FRAME_ERROR)
+                    }) =>
+            {
+                page_size = page_limit / 2;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+
+        if offset > 0
+            && page
+                .first()
+                .zip(items.first())
+                .is_some_and(|(new, first)| new.uri == first.uri)
+        {
+            anyhow::bail!("LibraryList repeated its first page. If the daemon predates pagination, restart it with `spotuify daemon restart`.");
+        }
+        let received = u32::try_from(page.len())?;
+        anyhow::ensure!(
+            received <= page_limit,
+            "LibraryList returned more items than requested"
+        );
+        items.extend(page);
+        offset += received;
+        if received < page_limit {
+            break;
+        }
+    }
+    Ok(items)
 }
 
 pub async fn ipc_show(command: crate::ShowCommand) -> Result<()> {
@@ -4536,6 +4588,66 @@ mod tests {
 
     use super::*;
     use spotuify_core::{LyricLine, LyricsProvider, MediaKind, ProviderExtrasCaps, TransportCaps};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn library_tracks_limit_100000_paginates_over_ipc() -> Result<()> {
+        use futures::{SinkExt, StreamExt};
+        use spotuify_protocol::{IpcCodec, IpcMessage, IpcPayload};
+        use tokio_util::codec::Framed;
+
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("library.sock");
+        let mut listener = spotuify_protocol::ipc_stream::IpcListener::bind(&socket)?;
+        let server = tokio::spawn(async move {
+            let mut framed = Framed::new(listener.accept().await?, IpcCodec::new());
+            let name = "n".repeat(7_000);
+            for (expected_offset, count) in [(0, 2_000), (2_000, 501)] {
+                let message = framed.next().await.expect("request")?;
+                assert!(matches!(
+                    message.payload,
+                    IpcPayload::Request(Request::LibraryList {
+                        limit: 2_000,
+                        offset,
+                        ..
+                    }) if offset == expected_offset
+                ));
+                let items: Vec<_> = (expected_offset..expected_offset + count)
+                    .map(|row| MediaItem {
+                        uri: format!("spotify:track:{row}"),
+                        name: name.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                framed
+                    .send(IpcMessage {
+                        id: message.id,
+                        source: None,
+                        mutation_id: None,
+                        payload: IpcPayload::Response(Response::Ok {
+                            data: ResponseData::MediaItems { items },
+                        }),
+                    })
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let mut client = IpcClient::connect_to(&socket).await?;
+        let items = collect_library_tracks(100_000, None, async |request| {
+            match client.request(request).await? {
+                Response::Ok { data } => Ok(data),
+                response => anyhow::bail!("unexpected response: {response:?}"),
+            }
+        })
+        .await?;
+        server.await??;
+        assert_eq!(items.len(), 2_501);
+        for (row, item) in items.iter().enumerate() {
+            assert_eq!(item.uri, format!("spotify:track:{row}"));
+        }
+        Ok(())
+    }
 
     static TEST_DAEMON_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

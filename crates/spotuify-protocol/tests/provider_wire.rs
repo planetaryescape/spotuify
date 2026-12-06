@@ -113,6 +113,7 @@ fn optional_provider_scopes_default_to_none_and_are_omitted() {
             sort: None,
         },
         Request::LibraryList {
+            offset: 0,
             limit: 10,
             provider: None,
         },

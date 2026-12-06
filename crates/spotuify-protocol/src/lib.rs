@@ -277,6 +277,8 @@ pub enum Request {
     CacheStatus,
     LibraryList {
         limit: u32,
+        #[serde(default)]
+        offset: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<ProviderId>,
     },

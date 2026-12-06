@@ -13,7 +13,19 @@ use crate::{
     DaemonEvent, IpcCodec, IpcMessage, IpcPayload, MutationId, OperationSource, Request, Response,
 };
 
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const MAINTENANCE_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+pub const LIBRARY_LIST_PAGE_LIMIT: u32 = 2_000;
+pub const LIBRARY_LIST_FRAME_ERROR: &str = "LibraryList page exceeds the IPC frame limit";
+
+pub fn request_timeout(request: &Request) -> Duration {
+    match request {
+        Request::Reindex | Request::Sync { .. } | Request::AnalyticsRebuild { .. } => {
+            MAINTENANCE_REQUEST_TIMEOUT
+        }
+        _ => DEFAULT_REQUEST_TIMEOUT,
+    }
+}
 
 /// Default daemon socket path. Same resolution logic as the daemon
 /// uses to pick where to bind; honours `SPOTUIFY_SOCKET` override.
@@ -68,7 +80,8 @@ impl IpcClient {
 
     pub async fn request(&mut self, request: Request) -> Result<Response> {
         let mutation_id = request.requires_mutation_id().then(MutationId::new_v7);
-        self.request_with_mutation_id_and_timeout(request, mutation_id, DEFAULT_REQUEST_TIMEOUT)
+        let duration = request_timeout(&request);
+        self.request_with_mutation_id_and_timeout(request, mutation_id, duration)
             .await
     }
 
@@ -79,7 +92,8 @@ impl IpcClient {
         request: Request,
         mutation_id: Option<MutationId>,
     ) -> Result<Response> {
-        self.request_with_mutation_id_and_timeout(request, mutation_id, DEFAULT_REQUEST_TIMEOUT)
+        let duration = request_timeout(&request);
+        self.request_with_mutation_id_and_timeout(request, mutation_id, duration)
             .await
     }
 
@@ -217,6 +231,84 @@ mod tests {
     use super::{default_socket_path, IpcClient};
     use crate::ipc_stream::IpcListener;
     use crate::{DaemonEvent, IpcCodec, IpcMessage, IpcPayload, Request, Response, ResponseData};
+
+    #[test]
+    fn library_list_defaults_to_the_first_page_on_old_wire_requests() {
+        let request: Request = serde_json::from_str(r#"{"cmd":"library-list","limit":100}"#)
+            .expect("decode older library request");
+        assert!(matches!(
+            request,
+            Request::LibraryList {
+                limit: 100,
+                offset: 0,
+                provider: None
+            }
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_request_can_receive_a_reply_after_thirty_seconds() {
+        let temp = TempDir::new().unwrap();
+        let socket = test_ipc_path(&temp, "maintenance.sock");
+        let mut listener = IpcListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let mut framed = Framed::new(stream, IpcCodec::new());
+            let request = framed.next().await.unwrap().unwrap();
+            assert!(matches!(
+                request.payload,
+                IpcPayload::Request(Request::Reindex)
+            ));
+            tokio::time::sleep(Duration::from_secs(31)).await;
+            framed
+                .send(IpcMessage {
+                    id: request.id,
+                    source: None,
+                    mutation_id: None,
+                    payload: IpcPayload::Response(Response::Ok {
+                        data: ResponseData::Reindex {
+                            stats: crate::ReindexStats {
+                                indexed: 0,
+                                index_documents: 0,
+                            },
+                        },
+                    }),
+                })
+                .await
+                .unwrap();
+        });
+        let mut client = IpcClient::connect_to(&socket).await.unwrap();
+
+        let response = client
+            .request_with_mutation_id(Request::Reindex, None)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            response,
+            Response::Ok {
+                data: ResponseData::Reindex { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn maintenance_requests_share_the_daemon_timeout() {
+        for request in [
+            Request::Reindex,
+            Request::Sync {
+                target: crate::SyncTargetData::Library,
+                provider: None,
+            },
+            Request::AnalyticsRebuild { since_ms: None },
+        ] {
+            assert_eq!(super::request_timeout(&request), Duration::from_secs(600));
+        }
+        assert_eq!(
+            super::request_timeout(&Request::Ping),
+            Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn default_socket_path_uses_shared_runtime_resolver() {

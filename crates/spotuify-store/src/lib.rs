@@ -95,7 +95,7 @@ const DEDUP_TOLERANCE_MS: i64 = 60 * 1000;
 /// - v31: provider reconciliation claim ownership token
 /// - v32: bookmarks (saved positions inside a media item)
 /// - v33: daemon_settings key/value (podcast playback speed)
-pub const CACHE_VERSION: u32 = 33;
+pub const CACHE_VERSION: u32 = 34;
 
 const FRESHNESS_FRESH: &str = "fresh";
 
@@ -561,27 +561,28 @@ impl Store {
         limit: u32,
         provider: Option<&str>,
     ) -> Result<Vec<MediaItem>> {
+        self.list_library_items_page(limit, 0, provider).await
+    }
+
+    pub async fn list_library_items_page(
+        &self,
+        limit: u32,
+        offset: u32,
+        provider: Option<&str>,
+    ) -> Result<Vec<MediaItem>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query(
-            "SELECT media_items.uri, media_items.kind, media_items.name, media_items.subtitle,
-                    media_items.context, media_items.duration_ms, media_items.image_url,
-                    media_items.search_origin, media_items.liked, media_items.saved,
-                    media_items.updated_at_ms,
-                    media_items.release_date, media_items.album_uri, media_items.artists_json
-             FROM library_items
-             JOIN media_items ON media_items.uri = library_items.item_uri
-             WHERE (library_items.saved = 1 OR library_items.followed = 1)
-               AND (? IS NULL OR media_items.provider = ?)
-             ORDER BY library_items.fetched_at_ms DESC, name ASC
-             LIMIT ?",
-        )
-        .bind(provider)
-        .bind(provider)
-        .bind(limit as i64)
-        .fetch_all(&self.reader)
-        .await?;
+        let sql = library_list_sql(provider.is_some());
+        let mut query = sqlx::query(&sql);
+        if let Some(provider) = provider {
+            query = query.bind(provider);
+        }
+        let rows = query
+            .bind(i64::from(limit))
+            .bind(i64::from(offset))
+            .fetch_all(&self.reader)
+            .await?;
         rows.into_iter().map(row_to_media_item).collect()
     }
 
@@ -1227,34 +1228,45 @@ impl Store {
         .fetch_all(&self.reader)
         .await?;
 
-        rows.into_iter()
-            .map(|row| {
-                let liked = row.get::<i64, _>("liked") != 0;
-                let saved = row.get::<i64, _>("saved") != 0;
-                let provider = row.get::<String, _>("provider");
-                let search_origin = row.get::<String, _>("search_origin");
-                let added_at_ms = row.get::<Option<i64>, _>("added_at_ms");
-                Ok(IndexedMediaItem {
-                    item: row_to_media_item(row)?,
-                    provider,
-                    liked,
-                    saved,
-                    added_at_ms,
-                    search_origin,
-                })
-            })
-            .collect()
+        rows.into_iter().map(row_to_indexed_media_item).collect()
+    }
+
+    pub async fn list_media_for_reindex(
+        snapshot: &mut sqlx::SqliteTransaction<'_>,
+        after_uri: &str,
+        limit: u32,
+    ) -> Result<Vec<IndexedMediaItem>> {
+        let rows = sqlx::query(
+            "SELECT uri, provider, kind, name, subtitle, context, duration_ms,
+                    image_url, search_origin, liked, saved, updated_at_ms, release_date,
+                    COALESCE((SELECT MAX(added_at_ms) FROM playlist_items WHERE item_uri = media_items.uri), updated_at_ms) AS added_at_ms
+             FROM media_items
+             WHERE uri > ?
+             ORDER BY uri
+             LIMIT ?",
+        )
+        .bind(after_uri)
+        .bind(i64::from(limit))
+        .fetch_all(&mut **snapshot)
+        .await?;
+        rows.into_iter().map(row_to_indexed_media_item).collect()
     }
 
     pub async fn media_items_count(&self, provider: Option<&str>) -> Result<u64> {
-        Ok(sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM media_items WHERE (? IS NULL OR provider = ?)",
-        )
-        .bind(provider)
-        .bind(provider)
-        .fetch_one(&self.reader)
-        .await?
-        .max(0) as u64)
+        let count: i64 = match provider {
+            Some(provider) => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE provider = ?")
+                    .bind(provider)
+                    .fetch_one(&self.reader)
+                    .await?
+            }
+            None => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM media_items")
+                    .fetch_one(&self.reader)
+                    .await?
+            }
+        };
+        Ok(count.max(0) as u64)
     }
 
     pub async fn persist_devices(&self, devices: &[Device]) -> Result<u32> {
@@ -3024,7 +3036,7 @@ impl Store {
             last_search_at_ms: max_i64(&self.reader, "SELECT MAX(fetched_at_ms) FROM search_runs")
                 .await?,
             freshness: CacheFreshnessStatus {
-                media_items: freshness_counts(&self.reader, "media_items").await?,
+                media_items: indexed_freshness_counts(&self.reader, "media_items").await?,
                 devices: freshness_counts(&self.reader, "devices").await?,
                 playback_snapshots: freshness_counts(&self.reader, "playback_snapshots").await?,
                 queue_snapshots: freshness_counts(&self.reader, "queue_snapshots").await?,
@@ -3032,7 +3044,7 @@ impl Store {
                 playlists: freshness_counts(&self.reader, "playlists").await?,
                 playlist_items: freshness_counts(&self.reader, "playlist_items").await?,
                 recent_items: freshness_counts(&self.reader, "recent_items").await?,
-                library_items: freshness_counts(&self.reader, "library_items").await?,
+                library_items: indexed_freshness_counts(&self.reader, "library_items").await?,
             },
         })
     }
@@ -3103,6 +3115,9 @@ impl Store {
             MigrationKind::RebuildPlaylistItemsPositionPk => {
                 self.rebuild_playlist_items_position_pk().await?;
             }
+            MigrationKind::LibraryListOrdering => {
+                return self.apply_library_list_ordering_migration(migration).await;
+            }
             MigrationKind::ProviderIdentityPersistence => unreachable!(),
             MigrationKind::ProviderScopedSyncState => unreachable!(),
             MigrationKind::ProviderReconciliationFanout => unreachable!(),
@@ -3115,6 +3130,39 @@ impl Store {
         .bind(now_ms())
         .execute(&self.writer)
         .await?;
+        Ok(())
+    }
+
+    async fn apply_library_list_ordering_migration(&self, migration: &Migration) -> Result<()> {
+        let mut tx = self.writer.begin_with("BEGIN IMMEDIATE").await?;
+        let applied: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?)")
+                .bind(i64::from(migration.version))
+                .fetch_one(&mut *tx)
+                .await?;
+        if !applied {
+            for column in MIGRATION_034_LIBRARY_COLUMNS {
+                if !column_exists_in_connection(&mut tx, column.table, column.name).await? {
+                    let sql = format!(
+                        "ALTER TABLE {} ADD COLUMN {}",
+                        column.table, column.definition
+                    );
+                    sqlx::query(&sql).execute(&mut *tx).await?;
+                }
+            }
+            sqlx::raw_sql(MIGRATION_034_LIBRARY_INDEXES)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?, ?, ?)",
+            )
+            .bind(i64::from(migration.version))
+            .bind(migration.name)
+            .bind(now_ms())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -4230,6 +4278,37 @@ fn dominant_context(items: &[MediaItem]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn library_list_sql(scoped: bool) -> String {
+    let provider_filter = if scoped {
+        "AND library_items.media_provider = ?"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT media_items.uri, media_items.kind, media_items.name, media_items.subtitle,
+                media_items.context, media_items.duration_ms, media_items.image_url,
+                media_items.search_origin, media_items.liked, media_items.saved,
+                media_items.updated_at_ms, media_items.release_date, media_items.album_uri,
+                media_items.artists_json
+         FROM library_items
+         CROSS JOIN media_items ON media_items.uri = library_items.item_uri
+         WHERE (library_items.saved = 1 OR library_items.followed = 1) {provider_filter}
+         ORDER BY library_items.fetched_at_ms DESC, library_items.media_name, library_items.item_uri
+         LIMIT ? OFFSET ?"
+    )
+}
+
+fn row_to_indexed_media_item(row: sqlx::sqlite::SqliteRow) -> Result<IndexedMediaItem> {
+    Ok(IndexedMediaItem {
+        liked: row.get::<i64, _>("liked") != 0,
+        saved: row.get::<i64, _>("saved") != 0,
+        provider: row.get("provider"),
+        search_origin: row.get("search_origin"),
+        added_at_ms: row.get("added_at_ms"),
+        item: row_to_media_item(row)?,
+    })
+}
+
 fn row_to_media_item(row: sqlx::sqlite::SqliteRow) -> Result<MediaItem> {
     let uri: String = row.get("uri");
     let resource = ResourceUri::parse(&uri)
@@ -4499,6 +4578,29 @@ async fn freshness_counts(pool: &SqlitePool, table: &str) -> Result<FreshnessCou
         unknown: row.get::<i64, _>("unknown").max(0) as u32,
         max_sync_generation: row.get::<i64, _>("max_sync_generation").max(0),
     })
+}
+async fn indexed_freshness_counts(pool: &SqlitePool, table: &str) -> Result<FreshnessCounts> {
+    let sql = format!(
+        "SELECT freshness_class, COUNT(*) AS total, MAX(sync_generation) AS generation
+         FROM {table}
+         GROUP BY freshness_class"
+    );
+    let rows = sqlx::query(&sql).fetch_all(pool).await?;
+    let mut counts = FreshnessCounts::default();
+    for row in rows {
+        let total = row.get::<i64, _>("total").max(0) as u32;
+        match row.get::<&str, _>("freshness_class") {
+            "fresh" => counts.fresh = total,
+            "stale_but_usable" => counts.stale_but_usable = total,
+            "refreshing" => counts.refreshing = total,
+            "failed_refresh" => counts.failed_refresh = total,
+            "unknown" => counts.unknown = total,
+            _ => {}
+        }
+        let generation = row.get::<Option<i64>, _>("generation").unwrap_or_default();
+        counts.max_sync_generation = counts.max_sync_generation.max(generation);
+    }
+    Ok(counts)
 }
 
 const INITIAL_SCHEMA: &str = r#"
@@ -4862,6 +4964,7 @@ enum MigrationKind {
     ProviderIdentityPersistence,
     ProviderScopedSyncState,
     ProviderReconciliationFanout,
+    LibraryListOrdering,
 }
 
 struct ColumnMigration {
@@ -5415,7 +5518,62 @@ const MIGRATIONS: &[Migration] = &[
         name: "daemon_settings",
         kind: MigrationKind::Sql(MIGRATION_033_DAEMON_SETTINGS),
     },
+    Migration {
+        version: 34,
+        name: "library_list_ordering",
+        kind: MigrationKind::LibraryListOrdering,
+    },
 ];
+
+const MIGRATION_034_LIBRARY_COLUMNS: &[ColumnMigration] = &[
+    ColumnMigration {
+        table: "library_items",
+        name: "media_provider",
+        definition: "media_provider TEXT NOT NULL DEFAULT ''",
+    },
+    ColumnMigration {
+        table: "library_items",
+        name: "media_name",
+        definition: "media_name TEXT NOT NULL DEFAULT ''",
+    },
+];
+
+const MIGRATION_034_LIBRARY_INDEXES: &str = r#"
+UPDATE library_items
+SET (media_provider, media_name) = (
+    SELECT provider, name FROM media_items WHERE uri = library_items.item_uri
+)
+WHERE EXISTS (SELECT 1 FROM media_items WHERE uri = library_items.item_uri);
+
+CREATE TRIGGER IF NOT EXISTS library_items_copy_media_sort_keys
+AFTER INSERT ON library_items
+BEGIN
+    UPDATE library_items
+    SET (media_provider, media_name) = (
+        SELECT provider, name FROM media_items WHERE uri = NEW.item_uri
+    )
+    WHERE item_uri = NEW.item_uri;
+END;
+
+CREATE TRIGGER IF NOT EXISTS media_items_update_library_sort_keys
+AFTER UPDATE OF provider, name ON media_items
+WHEN OLD.provider IS NOT NEW.provider OR OLD.name IS NOT NEW.name
+BEGIN
+    UPDATE library_items SET media_provider = NEW.provider, media_name = NEW.name
+    WHERE item_uri = NEW.uri;
+END;
+
+CREATE INDEX IF NOT EXISTS idx_library_items_list
+    ON library_items(fetched_at_ms DESC, media_name, item_uri)
+    WHERE saved = 1 OR followed = 1;
+CREATE INDEX IF NOT EXISTS idx_library_items_provider_list
+    ON library_items(media_provider, fetched_at_ms DESC, media_name, item_uri)
+    WHERE saved = 1 OR followed = 1;
+CREATE INDEX IF NOT EXISTS idx_library_items_freshness
+    ON library_items(freshness_class, sync_generation);
+CREATE INDEX IF NOT EXISTS idx_media_items_freshness
+    ON media_items(freshness_class, sync_generation);
+"#;
 
 /// Daemon-owned runtime settings that change from the UI (podcast speed) and
 /// therefore do not belong in the user-edited config TOML.
@@ -5711,6 +5869,8 @@ const REQUIRED_COLUMNS: &[(&str, &[&str])] = &[
             "sync_generation",
             "sync_position",
             "added_at_ms",
+            "media_provider",
+            "media_name",
         ],
     ),
     (
@@ -6526,6 +6686,112 @@ mod tests {
             .await
             .expect("playlist reads");
         assert_eq!(items[0].release_date, episode.release_date);
+    }
+
+    #[tokio::test]
+    async fn library_list_uses_ordering_indexes_at_fifty_thousand_rows() -> Result<()> {
+        let store = Store::in_memory().await?;
+        sqlx::raw_sql(
+            "WITH RECURSIVE tracks(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM tracks WHERE n < 50000)
+             INSERT INTO media_items (uri, provider, kind, name, fetched_at_ms, updated_at_ms, freshness_class)
+             SELECT printf('spotify:track:%05d', n), CASE WHEN n % 2 = 0 THEN 'work' ELSE 'spotify' END,
+                    'track', printf('Track %02d', n % 7), n, n, 'fresh'
+             FROM tracks;
+             INSERT INTO library_items (item_uri, kind, saved, followed, fetched_at_ms, freshness_class)
+             SELECT uri, kind, updated_at_ms % 3 != 0, updated_at_ms % 5 = 0, updated_at_ms % 11, 'fresh'
+             FROM media_items;",
+        )
+        .execute(&store.writer)
+        .await?;
+
+        let legacy = "SELECT media_items.uri
+                      FROM library_items JOIN media_items ON media_items.uri = library_items.item_uri
+                      WHERE (library_items.saved = 1 OR library_items.followed = 1)
+                        AND (? IS NULL OR media_items.provider = ?)
+                      ORDER BY library_items.fetched_at_ms DESC, media_items.name, media_items.uri
+                      LIMIT ? OFFSET ?";
+        for (provider, index) in [
+            (None, "idx_library_items_list"),
+            (Some("work"), "idx_library_items_provider_list"),
+        ] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN {}",
+                library_list_sql(provider.is_some())
+            );
+            let mut query = sqlx::query(&sql);
+            if let Some(provider) = provider {
+                query = query.bind(provider);
+            }
+            let plan: Vec<String> = query
+                .bind(100)
+                .bind(37)
+                .map(|row: sqlx::sqlite::SqliteRow| row.get("detail"))
+                .fetch_all(store.reader())
+                .await?;
+            assert!(plan.iter().any(|line| line.contains(index)), "{plan:?}");
+            assert!(
+                plan.iter().all(|line| !line.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+            let mut legacy_time = std::time::Duration::MAX;
+            let mut indexed_time = std::time::Duration::MAX;
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                let expected = sqlx::query_scalar::<_, String>(legacy)
+                    .bind(provider)
+                    .bind(provider)
+                    .bind(100)
+                    .bind(37)
+                    .fetch_all(store.reader())
+                    .await?;
+                legacy_time = legacy_time.min(started.elapsed());
+
+                let started = std::time::Instant::now();
+                let actual = store.list_library_items_page(100, 37, provider).await?;
+                indexed_time = indexed_time.min(started.elapsed());
+                assert_eq!(
+                    actual.into_iter().map(|item| item.uri).collect::<Vec<_>>(),
+                    expected
+                );
+            }
+            eprintln!("{provider:?}: {plan:?}; legacy {legacy_time:?}; indexed {indexed_time:?}");
+            assert!(
+                indexed_time < legacy_time,
+                "indexed {indexed_time:?}; legacy {legacy_time:?}"
+            );
+        }
+
+        for table in ["media_items", "library_items"] {
+            let count_plan =
+                sqlx::query(&format!("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM {table}"))
+                    .map(|row: sqlx::sqlite::SqliteRow| row.get::<String, _>("detail"))
+                    .fetch_all(store.reader())
+                    .await?;
+            assert!(
+                count_plan
+                    .iter()
+                    .any(|line| line.contains("COVERING INDEX")),
+                "{count_plan:?}"
+            );
+            eprintln!("{table} count: {count_plan:?}");
+        }
+        let started = std::time::Instant::now();
+        let status = store.cache_status(0).await?;
+        eprintln!("cache status: {:?}", started.elapsed());
+        assert_eq!(status.media_items, 50_000);
+        assert_eq!(status.library_items, 50_000);
+        assert_eq!(status.freshness.media_items.fresh, 50_000);
+        assert_eq!(status.freshness.library_items.fresh, 50_000);
+
+        let item = store.list_library_items(1, Some("work")).await?.remove(0);
+        sqlx::query("UPDATE media_items SET name = 'A New Name', provider = 'moved' WHERE uri = ?")
+            .bind(&item.uri)
+            .execute(&store.writer)
+            .await?;
+        let moved = store.list_library_items(1, Some("moved")).await?;
+        assert_eq!(moved[0].uri, item.uri);
+        assert_eq!(moved[0].name, "A New Name");
+        Ok(())
     }
 
     #[tokio::test]
