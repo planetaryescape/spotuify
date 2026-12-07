@@ -9978,8 +9978,7 @@ mod post_command_persist_tests {
                 },
             )
             .await
-            .err()
-            .expect("transport failure");
+            .expect_err("transport failure");
 
             assert_eq!(
                 calls

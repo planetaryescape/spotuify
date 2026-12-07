@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.121](https://github.com/planetaryescape/spotuify/compare/v0.1.120...v0.1.121) (2026-12-07)
+
+- `spotuify playlist unfollow` now supports `--dry-run`, showing the resolved playlist and cached track count before removing it. If more than one playlist shares a name, playlist commands now fail and list every matching URI instead of picking the first match.
+- Unfollowing a playlist or undoing playlist creation removes the playlist from local listings and search right away.
+- `spotuify ops undo` on a `playlist add` now uses the post-add version and exact added positions, so it removes only the added copies and keeps earlier duplicates. `--force` skips the version check while keeping those positions.
+- The daemon binds its local socket before rebuilding a missing or stale search index, so startup stays responsive on large libraries. Full rebuilds scan SQLite in primary-key order with a single index commit.
+- `spotuify library tracks` now uses composite SQLite indexes and pages large limits automatically over IPC, so large library exports complete without hitting the frame limit. `spotuify reindex`, `spotuify sync`, and `spotuify analytics rebuild` now wait up to 600 seconds to match the daemon timeout.
+- When the embedded player disconnects while idle, the daemon reconnects passively without reclaiming playback from another device. Playback commands try reconnecting once and keep the `spotuify login` message if Spotify rejected credentials.
+- Background sync skips `GET /me/player/queue` while no Spotify playback session is active, cutting idle API polling.
+- MCP `tools/list` now reports read-only, destructive, and idempotent hints for every tool. JSON-RPC notifications without an `id` receive no error reply over stdio and HTTP 202 with an empty body over HTTP.
+- MCP HTTP checks bearer tokens in constant time, rejects blank tokens at startup, and accepts IPv6 `[::1]` loopback headers. On Windows, named pipes restrict access to the current user SID and verify the daemon's owner SID on connect. On Unix, daemon logs, PID files, lock files, and rate-limit state are created with owner-only `0600` permissions. Failed Last.fm imports strip request URLs and redact secrets before saving errors.
+- Improved CLI messages for unexpected daemon disconnects, past-time reminders, `playlist create --dry-run` titles, malformed `--from` JSONL exit codes, invalid `seek` durations, and undo version conflicts.
+
 ## [0.1.120](https://github.com/planetaryescape/spotuify/compare/v0.1.119...v0.1.120) (2026-12-04)
 
 - Updated `axum` to 0.8 and refreshed 26 Rust dependencies, keeping local daemon-client IPC framing building cleanly on `tokio-util` 0.7.20.
