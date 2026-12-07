@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.122](https://github.com/planetaryescape/spotuify/compare/v0.1.121...v0.1.122) (2026-12-07)
+
+
+### Bug Fixes
+
+* **macos:** verify Apple Developer ID signature before installing updates ([cea30f4](https://github.com/planetaryescape/spotuify/commit/cea30f4c8b0fccf8dae088d3beb04c9d2c37b171))
+
 ## [0.1.121](https://github.com/planetaryescape/spotuify/compare/v0.1.120...v0.1.121) (2026-12-07)
 
 - `spotuify playlist unfollow` now supports `--dry-run`, showing the resolved playlist and cached track count before removing it. If more than one playlist shares a name, playlist commands now fail and list every matching URI instead of picking the first match.
