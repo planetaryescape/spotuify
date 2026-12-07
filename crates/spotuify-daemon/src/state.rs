@@ -2971,6 +2971,7 @@ impl DaemonState {
             .recover_player_auth_rejection(name, &provider, resume, result)
             .await?;
         let device_id = result.map_err(|error| player_request_error(error, provider))?;
+        self.mark_player_connected();
         if self.audio_counter.read().is_some() {
             self.viz_coordinator.set_legacy_backend_label("embedded");
             self.viz_coordinator.set_sink_available(true).await;
@@ -3398,6 +3399,7 @@ impl DaemonState {
             PlayerError::Auth(_) => anyhow::Error::new(error),
             error => player_request_error(error, provider),
         })?;
+        self.mark_player_connected();
         if self.audio_counter.read().is_some() {
             self.viz_coordinator.set_legacy_backend_label("embedded");
             self.viz_coordinator.set_sink_available(true).await;
@@ -3710,6 +3712,13 @@ impl DaemonState {
     /// Current player-session health snapshot for diagnostics.
     pub(crate) fn player_health_snapshot(&self) -> PlayerHealth {
         *self.player_health.lock()
+    }
+
+    pub(crate) fn mark_player_connected(&self) {
+        let mut health = self.player_health.lock();
+        health.connected = true;
+        health.consecutive_failures = 0;
+        health.gave_up = false;
     }
 
     /// Forgive a prior reconnect give-up: clear `gave_up` and zero the
@@ -5966,7 +5975,11 @@ fn schedule_player_reconnect(
         {
             let mut health = state.player_health.lock();
             match &outcome {
-                Ok(Ok(Ok(_))) => health.consecutive_failures = 0,
+                Ok(Ok(Ok(_))) => {
+                    health.connected = true;
+                    health.consecutive_failures = 0;
+                    health.gave_up = false;
+                }
                 Ok(Ok(Err(PlayerError::Playback(message))))
                     if message == AUTOMATIC_RECONNECT_SUPERSEDED => {}
                 _ => {
@@ -10149,6 +10162,25 @@ redirect_uri = "http://127.0.0.1:8888/callback"
             );
             shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
         }
+    }
+
+    #[tokio::test]
+    async fn reconnect_player_marks_health_connected_before_next_probe() {
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let (state, _calls) = disconnected_player_for_health_probe(None).await;
+        assert!(!state.player_health_snapshot().connected);
+
+        state
+            .reconnect_player("spotuify-test")
+            .await
+            .expect("reconnect succeeds");
+
+        let health = state.player_health_snapshot();
+        assert!(health.connected);
+        assert_eq!(health.consecutive_failures, 0);
+        assert!(!health.gave_up);
+        shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
     }
 
     #[test]

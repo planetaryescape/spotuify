@@ -195,4 +195,40 @@ mod tests {
         // and it should be within one day of now (the next aligned slot).
         assert!(next - now_ms() <= 86_400_000);
     }
+
+    #[test]
+    fn recurrence_steps_preserve_utc_anchor_across_dst_and_month_boundaries() {
+        let spring_pre_dst = chrono::DateTime::parse_from_rfc3339("2026-03-28T01:30:00Z")
+            .expect("valid timestamp")
+            .timestamp_millis();
+        let spring_next = step(spring_pre_dst, Recurrence::Daily);
+        assert_eq!(
+            chrono::DateTime::from_timestamp_millis(spring_next)
+                .expect("valid timestamp")
+                .to_rfc3339(),
+            "2026-03-29T01:30:00+00:00"
+        );
+
+        let autumn_pre_dst = chrono::DateTime::parse_from_rfc3339("2026-10-24T01:30:00Z")
+            .expect("valid timestamp")
+            .timestamp_millis();
+        let autumn_next = step(autumn_pre_dst, Recurrence::Daily);
+        assert_eq!(
+            chrono::DateTime::from_timestamp_millis(autumn_next)
+                .expect("valid timestamp")
+                .to_rfc3339(),
+            "2026-10-25T01:30:00+00:00"
+        );
+
+        let jan_end = chrono::DateTime::parse_from_rfc3339("2028-01-31T09:00:00Z")
+            .expect("valid timestamp")
+            .timestamp_millis();
+        let feb_leap = step(jan_end, Recurrence::Monthly);
+        assert_eq!(
+            chrono::DateTime::from_timestamp_millis(feb_leap)
+                .expect("valid timestamp")
+                .to_rfc3339(),
+            "2028-02-29T09:00:00+00:00"
+        );
+    }
 }
