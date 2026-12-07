@@ -2,15 +2,9 @@
 
 ## [0.1.125](https://github.com/planetaryescape/spotuify/compare/v0.1.124...v0.1.125) (2026-12-07)
 
-
-### Features
-
-* connect independent terminal clients over stdio ([8e8d1c5](https://github.com/planetaryescape/spotuify/commit/8e8d1c56d8403611d49f46c0701b7a278331fe0c))
-
-
-### Bug Fixes
-
-* update serde_json for validated IPC input ([12f81ea](https://github.com/planetaryescape/spotuify/commit/12f81ea3b3d91a4a8fc1f53be284211a332e44ac))
+- Open two terminal players and the visualizer keeps its full frame rate while either window has focus. Closing a window releases its focus vote.
+- Use `spotuify daemon connect` to build a client in another language. Send one JSON request per line on stdin and read replies and playback events on stdout.
+- Updated the JSON parser to fix two security advisories that affect how it handles untrusted input ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)).
 
 ## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
 
