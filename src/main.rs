@@ -2357,31 +2357,126 @@ fn emit_log_line(line: &str, json_mode: bool) {
     }
 }
 
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(not(unix))]
+type FileIdentity = ();
+
+fn file_identity(meta: &std::fs::Metadata) -> FileIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+    }
+}
+
+struct LogFollower {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    identity: Option<FileIdentity>,
+    pos: u64,
+}
+
+impl LogFollower {
+    fn open_at_end(path: std::path::PathBuf) -> Self {
+        match std::fs::File::open(&path) {
+            Ok(mut file) => {
+                use std::io::{Seek, SeekFrom};
+                let identity = file.metadata().ok().map(|m| file_identity(&m));
+                let pos = file.seek(SeekFrom::End(0)).unwrap_or(0);
+                Self {
+                    path,
+                    file: Some(file),
+                    identity,
+                    pos,
+                }
+            }
+            Err(_) => Self {
+                path,
+                file: None,
+                identity: None,
+                pos: 0,
+            },
+        }
+    }
+
+    fn drain_open_handle(&mut self, out: &mut Vec<String>) -> Result<()> {
+        use std::io::{BufRead, BufReader, Seek, SeekFrom};
+        let Some(file) = self.file.as_mut() else {
+            return Ok(());
+        };
+        file.seek(SeekFrom::Start(self.pos))?;
+        let mut reader = BufReader::new(&mut *file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line)?;
+            if n == 0 {
+                break;
+            }
+            self.pos += n as u64;
+            let trimmed = line.trim_end_matches(['\n', '\r']);
+            out.push(trimmed.to_string());
+        }
+        Ok(())
+    }
+
+    fn poll_lines(&mut self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        self.drain_open_handle(&mut out)?;
+
+        let Ok(path_meta) = std::fs::metadata(&self.path) else {
+            return Ok(out);
+        };
+        let path_id = file_identity(&path_meta);
+        let rotated = match self.identity {
+            None => true,
+            Some(open_id) => {
+                #[cfg(unix)]
+                {
+                    open_id != path_id
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (open_id, path_id);
+                    path_meta.len() < self.pos
+                }
+            }
+        };
+
+        if rotated {
+            self.drain_open_handle(&mut out)?;
+            if let Ok(file) = std::fs::File::open(&self.path) {
+                let id = file.metadata().ok().map(|m| file_identity(&m));
+                self.file = Some(file);
+                self.identity = id;
+                self.pos = 0;
+                self.drain_open_handle(&mut out)?;
+            }
+        } else if path_meta.len() < self.pos {
+            self.pos = 0;
+            self.drain_open_handle(&mut out)?;
+        }
+
+        Ok(out)
+    }
+}
+
 fn follow_log_file(json_mode: bool) -> Result<()> {
-    use std::io::{BufRead, BufReader, Seek, SeekFrom};
     let path = logging::active_log_path()?;
-    let mut pos = std::fs::metadata(&path).map_or(0, |m| m.len());
     if !json_mode {
         println!("--- Following {} (Ctrl-C to stop) ---", path.display());
     }
+    let mut follower = LogFollower::open_at_end(path);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let current_len = match std::fs::metadata(&path) {
-            Ok(m) => m.len(),
-            Err(_) => continue,
-        };
-        if current_len > pos {
-            let mut file = std::fs::File::open(&path)?;
-            file.seek(SeekFrom::Start(pos))?;
-            let reader = BufReader::new(file);
-            for line in reader.lines() {
-                let line = line?;
-                emit_log_line(&line, json_mode);
-            }
-            pos = current_len;
-        } else if current_len < pos {
-            // Log rotation truncated the file; rewind.
-            pos = 0;
+        for line in follower.poll_lines()? {
+            emit_log_line(&line, json_mode);
         }
     }
 }
@@ -4549,5 +4644,42 @@ hook_command = "notify PLACEHOLDER_NOT_A_REAL_CREDENTIAL_000000"
 
     fn exit_code_for_message(message: &str) -> i32 {
         super::exit_code_for_error(&anyhow::anyhow!("{message}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_follower_drains_old_inode_and_reads_larger_rotated_file() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let active = dir.path().join("spotuify.log");
+        let rotated = dir.path().join("spotuify.log.1");
+        std::fs::write(&active, "initial\n").expect("write initial");
+
+        let mut follower = super::LogFollower::open_at_end(active.clone());
+        assert!(follower.poll_lines().expect("poll").is_empty());
+
+        let mut old_file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&active)
+            .expect("open old");
+        writeln!(old_file, "tail-before-rotate").expect("write tail");
+        drop(old_file);
+
+        std::fs::rename(&active, &rotated).expect("rename");
+        std::fs::write(
+            &active,
+            "rotated-line-1-long-enough-to-exceed-prior-offset\nrotated-line-2\n",
+        )
+        .expect("write rotated");
+
+        let lines = follower.poll_lines().expect("poll after rotate");
+        assert_eq!(
+            lines,
+            vec![
+                "tail-before-rotate".to_string(),
+                "rotated-line-1-long-enough-to-exceed-prior-offset".to_string(),
+                "rotated-line-2".to_string(),
+            ]
+        );
     }
 }

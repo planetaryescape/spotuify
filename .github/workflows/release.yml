@@ -326,8 +326,17 @@ jobs:
     steps:
       - name: Verify Homebrew install
         run: |
+          EXPECTED_VERSION="${GITHUB_REF_NAME#v}"
           brew update
           brew tap planetaryescape/spotuify
           brew trust --formula planetaryescape/spotuify/spotuify
           HOMEBREW_REQUIRE_TAP_TRUST=1 brew install planetaryescape/spotuify/spotuify
-          spotuify --version
+          ACTUAL_VERSION="$(spotuify --version)"
+          echo "$ACTUAL_VERSION"
+          case "$ACTUAL_VERSION" in
+            "spotuify ${EXPECTED_VERSION}"*) ;;
+            *)
+              echo "::error ::Homebrew installed '${ACTUAL_VERSION}', expected 'spotuify ${EXPECTED_VERSION}'"
+              exit 1
+              ;;
+          esac

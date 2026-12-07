@@ -19,7 +19,13 @@ case "$1 $2" in
     if [[ "$*" == *isDraft* ]]; then [[ "$state" == draft ]] && echo true || echo false
     elif [[ -f "$FAKE/asset_lookup_error" ]]; then echo "HTTP 502" >&2; exit 1
     else for f in "$FAKE"/assets/*; do [[ -e "$f" ]] && echo "$(basename "$f") $(cat "$f")"; done; true; fi ;;
-  "release create") echo draft > "$FAKE/state" ;;
+  "release create")
+    if [[ -f "$FAKE/create_race_draft" ]]; then
+      echo draft > "$FAKE/state"
+      echo "HTTP 422: already_exists" >&2
+      exit 1
+    fi
+    echo draft > "$FAKE/state" ;;
   "release edit")
     if [[ "$*" == *--draft=false* ]]; then
       [[ "$state" == draft ]] || { echo "edit on non-draft" >&2; exit 1; }
@@ -56,7 +62,12 @@ setup() {
   printf 'tarball' > "$work/art/spotuify-v1-linux.tar.gz"
   printf 'sum' > "$work/art/spotuify-v1-linux.tar.gz.sha256"
 }
-run() { PATH="$work/bin:$PATH" bash "$script" v1 "$work/notes.md" "$@"; }
+run() {
+  PATH="$work/bin:$PATH" \
+  PUBLISH_RELEASE_DRAFT_WAIT_ATTEMPTS=1 \
+  PUBLISH_RELEASE_DRAFT_WAIT_SECONDS=0 \
+  bash "$script" v1 "$work/notes.md" "$@"
+}
 state() { cat "$FAKE/state"; }
 
 setup absent
@@ -101,5 +112,14 @@ setup draft
 run >/dev/null
 [[ "$(state)" == published ]] || fail "no-artifacts: not published"
 grep -q -- '--draft=false --latest=false' "$FAKE/log" || fail "no-artifacts: marked latest"
+
+setup published
+run >/dev/null
+! grep -q 'release download\|release upload\|release edit' "$FAKE/log" || fail "published no-artifacts: should not download or modify"
+
+setup absent; touch "$FAKE/create_race_draft"
+run "$work/art" >/dev/null
+[[ "$(state)" == published ]] || fail "create race: not published"
+grep -q -- 'release edit v1 --notes-file' "$FAKE/log" || fail "create race: did not adopt competing draft"
 
 echo "publish_github_release_test: ok"

@@ -1697,13 +1697,20 @@ pub(crate) async fn handle_ops_undo(
                 let mut succeeded: u32 = 0;
                 for (index, op) in ops.iter().enumerate() {
                     let child_mutation_id = derived_mutation_uuid(undo_op_id.0, op.operation_id.0);
-                    if let Err(err) =
+                    if let Err(mut err) =
                         undo_single(state, op, undo_op_id, child_mutation_id, false, force).await
                     {
-                        if succeeded == 0 {
+                        let skipped = (total - index - 1) as u32;
+                        if succeeded == 0
+                            || annotate_recovery_error_for_bulk_undo(
+                                &mut err,
+                                succeeded,
+                                skipped,
+                                op.operation_id,
+                            )
+                        {
                             return Err(err);
                         }
-                        let skipped = (total - index - 1) as u32;
                         return Ok(ResponseData::OperationUndoResult {
                             undo_op_id,
                             succeeded,
@@ -1962,6 +1969,35 @@ fn with_undo_conflict_hint(error: anyhow::Error, force: bool) -> anyhow::Error {
     };
     let message = format!("{error}. {hint}");
     error.context(message)
+}
+
+fn annotate_recovery_error_for_bulk_undo(
+    error: &mut anyhow::Error,
+    succeeded: u32,
+    skipped: u32,
+    failed_op_id: OperationId,
+) -> bool {
+    let prefix = format!(
+        "bulk undo stopped after {succeeded} completed reversal(s) ({skipped} skipped) at op {failed_op_id}: "
+    );
+    if let Some(partial) = error.downcast_mut::<PartialMutationError>() {
+        let base = partial.to_string();
+        partial.message = Some(format!("{prefix}{base}"));
+        return true;
+    }
+    if let Some(malformed) = error.downcast_mut::<MalformedProviderReceiptError>() {
+        malformed.message = format!("{prefix}{}", malformed.message);
+        return true;
+    }
+    if let Some(post_write) = error.downcast_mut::<PostWriteLifecycleError>() {
+        post_write.message = format!("{prefix}{}", post_write.message);
+        return true;
+    }
+    if let Some(retained) = error.downcast_mut::<RemoteArtifactRetainedError>() {
+        retained.message = format!("{prefix}{}", retained.message);
+        return true;
+    }
+    false
 }
 
 async fn sync_write_guard(
