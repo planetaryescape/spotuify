@@ -1711,13 +1711,10 @@ pub(crate) async fn handle_ops_undo(
                         {
                             return Err(err);
                         }
-                        return Ok(ResponseData::OperationUndoResult {
-                            undo_op_id,
-                            succeeded,
-                            skipped,
-                            errors: vec![format!("op {} failed: {err}", op.operation_id)],
-                            preview: vec![],
-                        });
+                        return Err(err.context(format!(
+                            "bulk undo failed after {succeeded} completed reversal(s) ({skipped} skipped) at op {}",
+                            op.operation_id
+                        )));
                     }
                     succeeded += 1;
                 }
@@ -2000,14 +1997,23 @@ fn annotate_recovery_error_for_bulk_undo(
     false
 }
 
+const SYNC_WRITE_GUARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn sync_write_guard(
     state: &DaemonState,
     provider: &ProviderId,
     target: spotuify_protocol::SyncTargetData,
-) -> tokio::sync::OwnedMutexGuard<()> {
+) -> anyhow::Result<tokio::sync::OwnedMutexGuard<()>> {
     use spotuify_sync::SyncContext as _;
     let locks = state.sync_locks_for(provider.as_str(), target);
-    locks[0].clone().lock_owned().await
+    tokio::time::timeout(SYNC_WRITE_GUARD_TIMEOUT, locks[0].clone().lock_owned())
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "timed out waiting for active sync on {} to finish; retry undo shortly",
+                provider
+            )
+        })
 }
 
 pub(crate) async fn apply_reversal(
@@ -2076,7 +2082,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Playlists,
             )
-            .await;
+            .await?;
             let items = uris
                 .iter()
                 .zip(positions)
@@ -2107,7 +2113,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Playlists,
             )
-            .await;
+            .await?;
             let items = items
                 .iter()
                 .map(|(uri, position)| {
@@ -2133,7 +2139,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Playlists,
             )
-            .await;
+            .await?;
             let mutation = Mutation::PlaylistUnfollow {
                 playlist_uri: playlist_uri.clone(),
             };
@@ -2168,7 +2174,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Playlists,
             )
-            .await;
+            .await?;
             let mutation = Mutation::PlaylistReorder {
                 playlist_uri,
                 range_start: *range_start,
@@ -2188,7 +2194,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Library,
             )
-            .await;
+            .await?;
             let mutation = Mutation::LibraryUnsave {
                 uris: vec![resource],
             };
@@ -2204,7 +2210,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Library,
             )
-            .await;
+            .await?;
             let mutation = Mutation::LibrarySave {
                 uris: vec![resource],
             };
@@ -2220,7 +2226,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Library,
             )
-            .await;
+            .await?;
             let mutation = Mutation::LibrarySave {
                 uris: vec![resource],
             };
@@ -2236,7 +2242,7 @@ pub(crate) async fn apply_reversal(
                 provider.id(),
                 spotuify_protocol::SyncTargetData::Library,
             )
-            .await;
+            .await?;
             let mutation = Mutation::LibraryUnsave {
                 uris: vec![resource],
             };

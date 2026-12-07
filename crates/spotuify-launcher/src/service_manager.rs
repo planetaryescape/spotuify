@@ -1,5 +1,31 @@
 use std::path::Path;
-use std::process::Command;
+use std::process::Output;
+use std::time::Duration;
+
+const SERVICE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn run_bounded_output(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> anyhow::Result<Output> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command.spawn()?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(result) => Ok(result?),
+        Err(_) => anyhow::bail!(
+            "`{program} {}` timed out after {}s",
+            args.join(" "),
+            timeout.as_secs()
+        ),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ServiceOwner {
@@ -17,10 +43,8 @@ impl ServiceOwner {
         }
     }
 
-    pub(crate) async fn restart_with_timeout(
-        &self,
-        timeout: std::time::Duration,
-    ) -> anyhow::Result<()> {
+    pub(crate) async fn restart_with_timeout(&self, timeout: Duration) -> anyhow::Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
         let (program, args) = match self {
             Self::SystemdUser { unit } => (
                 "systemctl",
@@ -29,33 +53,20 @@ impl ServiceOwner {
             Self::SystemdSystem { unit } => {
                 anyhow::bail!("a system unit needs root; run `sudo systemctl restart {unit}`")
             }
-            Self::Launchd { label } => (
-                "launchctl",
-                vec![
-                    "kickstart".to_string(),
-                    "-k".to_string(),
-                    launchd_target(label)?,
-                ],
-            ),
-        };
-        let mut command = tokio::process::Command::new(program);
-        command
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let child = command.spawn()?;
-        let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(result) => result?,
-            Err(_) => {
-                anyhow::bail!(
-                    "`{program} {}` timed out after {}s",
-                    args.join(" "),
-                    timeout.as_secs()
-                );
+            Self::Launchd { label } => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                (
+                    "launchctl",
+                    vec![
+                        "kickstart".to_string(),
+                        "-k".to_string(),
+                        launchd_target(label, remaining).await?,
+                    ],
+                )
             }
         };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let output = run_bounded_output(program, &args, remaining).await?;
         if output.status.success() {
             return Ok(());
         }
@@ -67,18 +78,18 @@ impl ServiceOwner {
     }
 }
 
-pub(crate) fn service_owning(pid: u32) -> Option<ServiceOwner> {
+pub(crate) async fn service_owning(pid: u32) -> Option<ServiceOwner> {
     if cfg!(target_os = "linux") {
-        systemd_owner(pid)
+        systemd_owner(pid).await
     } else if cfg!(target_os = "macos") {
-        launchd_owner(pid)
+        launchd_owner(pid).await
     } else {
         None
     }
 }
 
-pub(crate) fn service_restart_runs(owner: &ServiceOwner, current_exe: &Path) -> Option<bool> {
-    let program = configured_executable(owner)?;
+pub(crate) async fn service_restart_runs(owner: &ServiceOwner, current_exe: &Path) -> Option<bool> {
+    let program = configured_executable(owner).await?;
     if !program.is_absolute() {
         return None;
     }
@@ -87,22 +98,27 @@ pub(crate) fn service_restart_runs(owner: &ServiceOwner, current_exe: &Path) -> 
     Some(service_binary == current_binary)
 }
 
-fn configured_executable(owner: &ServiceOwner) -> Option<std::path::PathBuf> {
+async fn configured_executable(owner: &ServiceOwner) -> Option<std::path::PathBuf> {
     match owner {
-        ServiceOwner::SystemdUser { unit } => systemd_configured_executable(unit, true),
-        ServiceOwner::SystemdSystem { unit } => systemd_configured_executable(unit, false),
-        ServiceOwner::Launchd { label } => launchd_configured_executable(label),
+        ServiceOwner::SystemdUser { unit } => systemd_configured_executable(unit, true).await,
+        ServiceOwner::SystemdSystem { unit } => systemd_configured_executable(unit, false).await,
+        ServiceOwner::Launchd { label } => launchd_configured_executable(label).await,
     }
 }
 
-fn systemd_configured_executable(unit: &str, user: bool) -> Option<std::path::PathBuf> {
-    let mut command = Command::new("systemctl");
+async fn systemd_configured_executable(unit: &str, user: bool) -> Option<std::path::PathBuf> {
+    let mut args = Vec::new();
     if user {
-        command.arg("--user");
+        args.push("--user".to_string());
     }
-    let output = command
-        .args(["show", "--property=ExecStart", "--value", unit])
-        .output()
+    args.extend([
+        "show".to_string(),
+        "--property=ExecStart".to_string(),
+        "--value".to_string(),
+        unit.to_string(),
+    ]);
+    let output = run_bounded_output("systemctl", &args, SERVICE_DISCOVERY_TIMEOUT)
+        .await
         .ok()?;
     if !output.status.success() {
         return None;
@@ -119,11 +135,13 @@ fn systemd_exec_start_path(raw: &str) -> Option<std::path::PathBuf> {
     (!path.is_empty()).then(|| std::path::PathBuf::from(path))
 }
 
-fn launchd_configured_executable(label: &str) -> Option<std::path::PathBuf> {
-    let target = launchd_target(label).ok()?;
-    let output = Command::new("launchctl")
-        .args(["print", &target])
-        .output()
+async fn launchd_configured_executable(label: &str) -> Option<std::path::PathBuf> {
+    let target = launchd_target(label, SERVICE_DISCOVERY_TIMEOUT)
+        .await
+        .ok()?;
+    let args = vec!["print".to_string(), target];
+    let output = run_bounded_output("launchctl", &args, SERVICE_DISCOVERY_TIMEOUT)
+        .await
         .ok()?;
     if !output.status.success() {
         return None;
@@ -139,7 +157,7 @@ fn launchd_program_path(output: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-fn systemd_owner(pid: u32) -> Option<ServiceOwner> {
+async fn systemd_owner(pid: u32) -> Option<ServiceOwner> {
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     let owner = systemd_unit_from_cgroup(&cgroup)?;
     let is_service = match std::fs::read(format!("/proc/{pid}/environ")) {
@@ -150,27 +168,33 @@ fn systemd_owner(pid: u32) -> Option<ServiceOwner> {
             {
                 false
             } else {
-                exec_started_by_systemd(&environ, pid) || systemd_main_pid(&owner) == Some(pid)
+                exec_started_by_systemd(&environ, pid)
+                    || systemd_main_pid(&owner).await == Some(pid)
             }
         }
-        Err(_) => systemd_main_pid(&owner) == Some(pid),
+        Err(_) => systemd_main_pid(&owner).await == Some(pid),
     };
     is_service.then_some(owner)
 }
 
-fn systemd_main_pid(owner: &ServiceOwner) -> Option<u32> {
-    let mut command = Command::new("systemctl");
+async fn systemd_main_pid(owner: &ServiceOwner) -> Option<u32> {
+    let mut args = Vec::new();
     let unit = match owner {
         ServiceOwner::SystemdUser { unit } => {
-            command.arg("--user");
+            args.push("--user".to_string());
             unit
         }
         ServiceOwner::SystemdSystem { unit } => unit,
         ServiceOwner::Launchd { .. } => return None,
     };
-    let output = command
-        .args(["show", "--property=MainPID", "--value", unit])
-        .output()
+    args.extend([
+        "show".to_string(),
+        "--property=MainPID".to_string(),
+        "--value".to_string(),
+        unit.to_string(),
+    ]);
+    let output = run_bounded_output("systemctl", &args, SERVICE_DISCOVERY_TIMEOUT)
+        .await
         .ok()?;
     if !output.status.success() {
         return None;
@@ -212,8 +236,11 @@ fn systemd_unit_from_cgroup(cgroup: &str) -> Option<ServiceOwner> {
     })
 }
 
-fn launchd_owner(pid: u32) -> Option<ServiceOwner> {
-    let output = Command::new("launchctl").arg("list").output().ok()?;
+async fn launchd_owner(pid: u32) -> Option<ServiceOwner> {
+    let args = vec!["list".to_string()];
+    let output = run_bounded_output("launchctl", &args, SERVICE_DISCOVERY_TIMEOUT)
+        .await
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -231,8 +258,9 @@ fn launchd_label_for_pid(list: &str, pid: u32) -> Option<String> {
     })
 }
 
-fn current_uid() -> anyhow::Result<u32> {
-    let output = Command::new("id").arg("-u").output()?;
+async fn current_uid(timeout: Duration) -> anyhow::Result<u32> {
+    let args = vec!["-u".to_string()];
+    let output = run_bounded_output("id", &args, timeout).await?;
     if !output.status.success() {
         anyhow::bail!("failed to resolve current uid with `id -u`");
     }
@@ -242,12 +270,14 @@ fn current_uid() -> anyhow::Result<u32> {
     Ok(uid)
 }
 
-fn launchd_target(label: &str) -> anyhow::Result<String> {
-    let uid = current_uid()?;
+async fn launchd_target(label: &str, timeout: Duration) -> anyhow::Result<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let uid = current_uid(timeout).await?;
     let gui = format!("gui/{uid}/{label}");
-    let gui_loaded = Command::new("launchctl")
-        .args(["print", &gui])
-        .output()
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let args = vec!["print".to_string(), gui.clone()];
+    let gui_loaded = run_bounded_output("launchctl", &args, remaining)
+        .await
         .is_ok_and(|output| output.status.success());
     Ok(if gui_loaded {
         gui
