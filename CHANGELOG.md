@@ -2,10 +2,8 @@
 
 ## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
 
-
-### Bug Fixes
-
-* **daemon:** guard audio-follow reroute and heal silent own-device transfers ([14c4105](https://github.com/planetaryescape/spotuify/commit/14c4105715b7fe59584e28aea71441069857340c))
+- `spotuify transfer` now keeps playback on the target device even if your Mac changes its default audio output during the hand-off, instead of letting the local player reclaim audio.
+- Transferring single-track playback back to your local `spotuify` device now resumes the track at its current position when Spotify delivers an empty transfer state.
 
 ## [0.1.123](https://github.com/planetaryescape/spotuify/compare/v0.1.122...v0.1.123) (2026-12-07)
 
