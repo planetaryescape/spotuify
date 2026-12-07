@@ -12,14 +12,8 @@
 //! - Player events feed the coordinator's playing/paused state. While
 //!   paused, the ticker keeps running (so band magnitudes decay
 //!   smoothly to zero) but stops broadcasting once decayed.
-//! - Focus is a per-client vote (`set_focused(client, focused)`). The
-//!   ticker broadcasts at the full configured rate while ANY voting
-//!   client is focused and only drops to 1 Hz when every client that
-//!   ever voted is unfocused. One shared broadcast feeds the TUI, the
-//!   macOS app, and any other subscriber — a single backgrounded
-//!   terminal must not throttle the rest (that was a real bug: the
-//!   unfocused TUI dropped the macOS app's visualizer to 1 Hz).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -43,17 +37,39 @@ const DEFAULT_TARGET_FPS: u8 = 30;
 /// while halving FFT + broadcast work.
 const UNFOCUSED_FPS: u8 = 15;
 
+#[derive(Default)]
+struct FocusVotes {
+    sessions: HashMap<uuid::Uuid, bool>,
+    legacy: HashMap<String, (bool, std::time::Instant)>,
+}
+
+pub(crate) struct SubscriberFocus {
+    coordinator: Arc<VizCoordinator>,
+    id: uuid::Uuid,
+}
+
+impl SubscriberFocus {
+    pub fn set(&self, focused: bool) {
+        self.coordinator.update_focus(|votes| {
+            votes.sessions.insert(self.id, focused);
+        });
+    }
+}
+
+impl Drop for SubscriberFocus {
+    fn drop(&mut self) {
+        self.coordinator.update_focus(|votes| {
+            votes.sessions.remove(&self.id);
+        });
+    }
+}
+
 pub struct VizCoordinator {
     analyzer: SharedAnalyzer,
     event_tx: broadcast::Sender<IpcMessage>,
     state: Mutex<VizCoordinatorState>,
     enabled: Arc<AtomicBool>,
-    /// Per-client focus votes keyed by client label ("tui", "cli", …),
-    /// with the vote's arrival time. Empty map = nobody voted yet =
-    /// treat as focused. Votes EXPIRE (see `VOTE_TTL`): a client that
-    /// voted focused and then quit must not pin the broadcast at full
-    /// rate forever.
-    focus_votes: Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>,
+    focus_votes: Mutex<FocusVotes>,
     playing: Arc<AtomicBool>,
     sink_available: AtomicBool,
     configured_fps: AtomicU8,
@@ -108,7 +124,7 @@ impl VizCoordinator {
             event_tx,
             state: Mutex::new(VizCoordinatorState::default()),
             enabled: Arc::new(AtomicBool::new(false)),
-            focus_votes: Mutex::new(std::collections::HashMap::new()),
+            focus_votes: Mutex::new(FocusVotes::default()),
             playing: Arc::new(AtomicBool::new(false)),
             sink_available: AtomicBool::new(false),
             configured_fps: AtomicU8::new(DEFAULT_TARGET_FPS),
@@ -157,8 +173,7 @@ impl VizCoordinator {
         if enabled {
             // Stale votes from clients that died while unfocused must
             // not throttle a freshly-enabled visualizer.
-            self.focus_votes.lock().clear();
-            self.recompute_target_fps();
+            self.update_focus(|votes| votes.legacy.clear());
             self.activate_source().await;
             self.start_ticker();
         } else {
@@ -193,34 +208,37 @@ impl VizCoordinator {
         self.broadcast_source_change();
     }
 
+    pub(crate) fn subscriber_focus(self: Arc<Self>) -> SubscriberFocus {
+        SubscriberFocus {
+            coordinator: self,
+            id: uuid::Uuid::now_v7(),
+        }
+    }
+
     pub async fn set_focused(&self, client: &str, focused: bool) {
-        self.focus_votes
-            .lock()
-            .insert(client.to_string(), (focused, std::time::Instant::now()));
-        self.recompute_target_fps();
+        self.update_focus(|votes| {
+            votes
+                .legacy
+                .insert(client.to_string(), (focused, std::time::Instant::now()));
+        });
     }
 
-    /// Full rate while ANY voting client is focused; only throttle when
-    /// every client that voted is unfocused. No votes = focused, so a
-    /// fresh daemon (or a subscriber that never reports focus, like the
-    /// CLI) gets full-rate frames.
-    fn effective_focused(&self) -> bool {
-        /// A vote from a client we haven't heard from in this long no
-        /// longer counts — clients re-vote on every focus change and
-        /// on launch, so anything older is likely from a dead process.
-        const VOTE_TTL: Duration = Duration::from_secs(10 * 60);
+    fn update_focus(&self, update: impl FnOnce(&mut FocusVotes)) {
         let mut votes = self.focus_votes.lock();
-        votes.retain(|_, (_, at)| at.elapsed() < VOTE_TTL);
-        votes.is_empty() || votes.values().any(|(focused, _)| *focused)
-    }
-
-    fn recompute_target_fps(&self) {
-        let new_fps = if self.effective_focused() {
-            self.configured_fps.load(Ordering::Acquire)
+        update(&mut votes);
+        votes
+            .legacy
+            .retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+        let full_rate = (votes.sessions.is_empty() && votes.legacy.is_empty())
+            || votes.sessions.values().any(|focused| *focused)
+            || votes.legacy.values().any(|(focused, _)| *focused);
+        let configured = self.configured_fps.load(Ordering::Acquire);
+        let fps = if full_rate {
+            configured
         } else {
-            UNFOCUSED_FPS
+            configured.min(UNFOCUSED_FPS)
         };
-        self.target_fps.store(new_fps, Ordering::Release);
+        self.target_fps.store(fps, Ordering::Release);
     }
 
     pub fn set_target_fps(&self, fps: u8) {
@@ -229,7 +247,7 @@ impl VizCoordinator {
         // honestly instead of silently delivering 30 for "60".
         let fps = fps.clamp(1, DEFAULT_TARGET_FPS);
         self.configured_fps.store(fps, Ordering::Release);
-        self.recompute_target_fps();
+        self.update_focus(|_| {});
     }
 
     pub fn set_analyzer_params(&self, smoothing: f32, noise_gate: f32) {

@@ -10,6 +10,7 @@ Commands:
   start              Start the daemon
   stop               Stop the daemon
   restart            Restart the daemon with the current binary
+  connect            Exchange daemon requests and events as JSON lines over stdio
   status             Show daemon socket and lifecycle status
   install-service    Install the platform-appropriate auto-start service (launchd / systemd user / Windows Task Scheduler)
   uninstall-service  Remove the auto-start service registration

@@ -652,8 +652,6 @@ pub enum Request {
     /// Snapshot the visualizer's current configuration + active source
     /// + diagnostics. Used by the CLI `viz status` command.
     GetVizStatus,
-    /// TUI focus hint — the daemon throttles FFT to 1 Hz when focused
-    /// is false to keep CPU off background terminals.
     SetVizFocus {
         focused: bool,
     },

@@ -5,6 +5,7 @@
 pub mod agent_playlists;
 pub mod cli_args;
 pub mod commands;
+pub mod daemon_stdio;
 pub mod output;
 pub mod selection;
 mod style;

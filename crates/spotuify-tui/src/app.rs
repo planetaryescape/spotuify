@@ -4406,10 +4406,7 @@ async fn run_loop(
     app: &mut App,
 ) -> Result<()> {
     let mut events = EventStream::new();
-    // Self-heal the daemon's per-client focus vote: a previous TUI that
-    // exited while unfocused leaves a stale "tui = unfocused" vote that
-    // would keep the viz throttled. We're clearly focused at launch.
-    spawn_viz_focus(true);
+    let (focus_tx, focus_rx) = watch::channel(true);
     // Phase 8 — TUI is event-driven. The daemon's PlaybackChanged event
     // now carries the full Playback snapshot (Phase 3), and the daemon's
     // PlaybackClock extrapolates progress locally on each PlaybackGet, so
@@ -4424,7 +4421,7 @@ async fn run_loop(
     let mut progress = time::interval(Duration::from_millis(250));
     let mut sigint = std::pin::pin!(tokio::signal::ctrl_c());
     let (async_tx, mut async_rx) = mpsc::unbounded_channel();
-    spawn_daemon_event_listener(async_tx.clone());
+    spawn_daemon_event_listener(async_tx.clone(), focus_rx);
     let mut refresh_in_flight = false;
     // Escape hatch: if the daemon hasn't confirmed playback state
     // within 3s, fall back to the "Ready when you are" empty CTA so
@@ -4492,10 +4489,10 @@ async fn run_loop(
                     // 1 Hz when the terminal loses focus so background
                     // terminals don't burn CPU.
                     Event::FocusGained => {
-                        spawn_viz_focus(true);
+                        focus_tx.send_replace(true);
                     }
                     Event::FocusLost => {
-                        spawn_viz_focus(false);
+                        focus_tx.send_replace(false);
                     }
                     Event::Resize(_, _) => {}
                     _ => {}
@@ -4506,36 +4503,22 @@ async fn run_loop(
     Ok(())
 }
 
-/// Phase 17 — fire-and-forget IPC call to update the daemon's viz focus
-/// state. Failures are logged but never surfaced (focus throttling is a
-/// best-effort optimization, not a correctness signal).
-fn spawn_viz_focus(focused: bool) {
+fn spawn_daemon_event_listener(
+    async_tx: mpsc::UnboundedSender<AsyncResult>,
+    mut focus: watch::Receiver<bool>,
+) {
     tokio::spawn(async move {
-        // `connect_with_source(Tui)` so the daemon files this vote in
-        // the TUI's focus bucket — focus throttling is per-client now,
-        // and a source-less connect would land in the shared "unknown"
-        // bucket alongside the macOS app.
-        if let Ok(mut client) =
-            IpcClient::connect_with_source(spotuify_protocol::OperationSource::Tui).await
-        {
-            let _ = client
-                .request(spotuify_protocol::Request::SetVizFocus { focused })
-                .await;
-        }
-    });
-}
-
-fn spawn_daemon_event_listener(async_tx: mpsc::UnboundedSender<AsyncResult>) {
-    tokio::spawn(async move {
-        loop {
-            let mut client = match IpcClient::connect().await {
-                Ok(client) => client,
-                Err(err) => {
-                    tracing::debug!(error = %err, "daemon event stream connect failed");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-            };
+        while !async_tx.is_closed() {
+            let mut client =
+                match IpcClient::connect_with_source(spotuify_protocol::OperationSource::Tui).await
+                {
+                    Ok(client) => client,
+                    Err(err) => {
+                        tracing::debug!(error = %err, "daemon event stream connect failed");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
 
             // Daemon (re)connected — push-state may have advanced
             // since our last subscription, so re-seed before letting
@@ -4544,18 +4527,32 @@ fn spawn_daemon_event_listener(async_tx: mpsc::UnboundedSender<AsyncResult>) {
             spawn_seed(async_tx.clone());
             spawn_load_eq(&async_tx);
 
-            loop {
-                match client.next_event().await {
-                    Ok(event) => {
-                        if async_tx.send(AsyncResult::DaemonEvent(event)).is_err() {
-                            return;
+            let result: Result<()> = async {
+                client.subscribe_events().await?;
+                loop {
+                    let focused = *focus.borrow_and_update();
+                    client.request(Request::SetVizFocus { focused }).await?;
+                    loop {
+                        tokio::select! {
+                            changed = focus.changed() => {
+                                if changed.is_err() { return Ok(()); }
+                                break;
+                            }
+                            event = client.next_event() => {
+                                if async_tx.send(AsyncResult::DaemonEvent(event?)).is_err() {
+                                    return Ok(());
+                                }
+                            }
                         }
                     }
-                    Err(err) => {
-                        tracing::debug!(error = %err, "daemon event stream stopped");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        break;
-                    }
+                }
+            }
+            .await;
+            match result {
+                Ok(()) => return,
+                Err(err) => {
+                    tracing::debug!(error = %err, "daemon event stream stopped");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             }
         }

@@ -93,10 +93,6 @@ pub(crate) async fn dispatch(
             diagnostics: state.viz_coordinator().diagnostics().await,
         }),
         Request::SetVizFocus { focused } => {
-            // Vote per client kind: the unfocused TUI must not drop the
-            // shared SpectrumFrame broadcast to 1 Hz for the macOS app
-            // (or any other subscriber). Source-less clients (the macOS
-            // app's raw socket) share the "unknown" bucket.
             let client = source.map_or("unknown", |s| s.label());
             state.viz_coordinator().set_focused(client, focused).await;
             Ok(ResponseData::Ack {

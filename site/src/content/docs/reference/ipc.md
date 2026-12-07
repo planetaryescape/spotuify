@@ -15,6 +15,31 @@ The daemon protocol is length-delimited JSON over local IPC. Unix builds use Uni
 
 The transport is intentionally below the protocol. A Windows client still sends the same JSON request envelope as a macOS or Linux client.
 
+To find the active endpoint, read `socket_path` from `spotuify daemon status --format json`. On a direct connection, prefix each UTF-8 JSON message with its byte length as a four-byte unsigned big-endian integer. Each message can contain up to 16 MiB.
+
+## Connect a client through stdio
+
+```sh
+spotuify daemon start
+printf '%s\n' '{"id":1,"payload":{"type":"Request","cmd":"ping"}}' | spotuify daemon connect
+```
+
+The command opens one local daemon connection and returns one JSON message per line. It handles the socket or named pipe for you. A successful ping returns `"kind":"pong"` inside `payload.Ok.data`.
+
+For an interactive client, keep stdin open and read stdout continuously. Give each pending request a distinct ID. Match replies by ID and handle event messages as they arrive. Closing stdin lets pending replies finish before the command exits.
+
+Send `subscribe-events` on that connection before requesting `client-seed`. Use that connection for the initial focus report and each focus change.
+
+```json
+{"id":2,"payload":{"type":"Request","cmd":"subscribe-events","provider_policy":true}}
+{"id":3,"payload":{"type":"Request","cmd":"set-viz-focus","focused":true}}
+{"id":4,"payload":{"type":"Request","cmd":"client-seed"}}
+```
+
+Each subscribed connection gets its own focus vote, even when two clients use the same `source`. Closing the connection removes its vote. After reconnecting, subscribe, report the current focus, and request a fresh seed.
+
+For a queue addition or playlist edit, put a fresh UUID in the top-level `mutation_id`. If the reply is lost, retry the same request with the same UUID so the daemon can recognise the operation.
+
 ## Envelope
 
 ```json

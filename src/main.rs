@@ -746,6 +746,8 @@ enum DaemonCommand {
     Stop,
     /// Restart the daemon with the current binary.
     Restart,
+    #[command(about = "Exchange daemon requests and events as JSON lines over stdio")]
+    Connect,
     /// Show daemon socket and lifecycle status.
     Status {
         /// Output format.
@@ -1557,6 +1559,7 @@ async fn handle_daemon(command: DaemonCommand) -> Result<()> {
                 daemon::status::print_status(&status, OutputFormat::Table)?;
             }
         }
+        DaemonCommand::Connect => spotuify_cli::daemon_stdio::run().await?,
         DaemonCommand::Status { format } => {
             let status = daemon::server::daemon_status().await?;
             daemon::status::print_status(&status, format)?;

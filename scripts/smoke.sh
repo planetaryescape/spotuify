@@ -39,7 +39,7 @@ case "$(uname -s)" in
   *) fake_socket="$fake_root/runtime/daemon.sock" ;;
 esac
 
-fake_spotuify() {
+with_fake_daemon() {
   SPOTUIFY_FAKE_SPOTIFY=1 \
     SPOTUIFY_FAKE_DATASET=spotify-stale-playlist-creation \
     SPOTUIFY_INSTANCE=spotuify-smoke \
@@ -55,7 +55,11 @@ fake_spotuify() {
     SPOTUIFY_SEARCH_INDEX="$fake_root/index" \
     SPOTUIFY_ANALYTICS_DB="$fake_root/analytics.sqlite" \
     SPOTUIFY_CONFIG="$fake_root/spotuify.toml" \
-    "$SPOTUIFY_BIN" "$@"
+    "$@"
+}
+
+fake_spotuify() {
+  with_fake_daemon "$SPOTUIFY_BIN" "$@"
 }
 
 print_smoke_logs() {
@@ -88,6 +92,7 @@ cleanup() {
 trap cleanup EXIT
 
 fake_spotuify doctor
+with_fake_daemon python3 "$(dirname "$0")/smoke_client_connections.py" "$SPOTUIFY_BIN"
 fake_spotuify devices --format json
 fake_spotuify search "luther vandross" --type track --format json
 

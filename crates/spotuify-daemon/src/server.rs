@@ -644,6 +644,7 @@ async fn serve_client_connection(
     let mut request_tasks: JoinSet<IpcMessage> = JoinSet::new();
     let mut accept_requests = true;
     let mut can_send = true;
+    let mut subscriber_focus = None;
     let mut events_subscribed = false;
     let mut provider_policy_capable = false;
     let mut shutdown_requested = false;
@@ -781,6 +782,22 @@ async fn serve_client_connection(
                             accept_requests = false;
                             continue;
                         };
+                        if let (true, IpcPayload::Request(Request::SetVizFocus { focused })) = (events_subscribed, &message.payload) {
+                            subscriber_focus.get_or_insert_with(|| state.viz_coordinator().subscriber_focus()).set(*focused);
+                            let reply = IpcMessage {
+                                id: message.id,
+                                source: None,
+                                mutation_id: None,
+                                payload: IpcPayload::Response(Response::Ok {
+                                    data: spotuify_protocol::ResponseData::Ack { message: format!("viz focus = {focused}") },
+                                }),
+                            };
+                            request_tasks.spawn(async move {
+                                let _permit = permit;
+                                reply
+                            });
+                            continue;
+                        }
                         let state = state.clone();
                         request_tasks.spawn(async move {
                             let _permit = permit;
