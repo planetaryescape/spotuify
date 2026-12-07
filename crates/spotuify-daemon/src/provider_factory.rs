@@ -450,11 +450,13 @@ pub(crate) fn fake_spotify_provider() -> Result<FakeProvider> {
         FakeDataset::Standard => FakeDataset::SpotifyCompatibility,
         other => other,
     };
-    Ok(FakeProvider::with_identity(
+    FakeProvider::with_identity(
         ProviderId::new("spotify").expect("built-in Spotify provider id is valid"),
         UriScheme::Spotify,
         dataset,
-    ))
+    )
+    .with_env_faults()
+    .context("invalid fake provider fault settings")
 }
 
 const FAKE_SPOTIFY_API_BASE_ENV: &str = "SPOTUIFY_FAKE_SPOTIFY_API_BASE";

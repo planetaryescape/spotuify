@@ -28,6 +28,9 @@ pub use conformance::{
 };
 
 pub const FAKE_DATASET_ENV: &str = "SPOTUIFY_FAKE_DATASET";
+pub const FAKE_FAIL_OPERATION_ENV: &str = "SPOTUIFY_FAKE_FAIL_OPERATION";
+pub const FAKE_RATE_LIMIT_ENV: &str = "SPOTUIFY_FAKE_RATE_LIMIT";
+pub const FAKE_DELAY_MS_ENV: &str = "SPOTUIFY_FAKE_DELAY_MS";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FakeDataset {
@@ -64,12 +67,165 @@ pub struct ObservedRequest {
     pub priority: RequestPriority,
 }
 
+#[derive(Clone, Debug, Default)]
+struct FakeFaults {
+    fail_operations: HashMap<String, Option<u32>>,
+    rate_limits: HashMap<String, (u64, Option<u32>)>,
+    delays_ms: HashMap<String, u64>,
+}
+
+impl FakeFaults {
+    fn from_env() -> ProviderResult<Self> {
+        let mut faults = Self::default();
+        if let Ok(raw) = env::var(FAKE_FAIL_OPERATION_ENV) {
+            for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let (op, count) = match entry.split_once(':') {
+                    Some((op, count_str)) => {
+                        let count =
+                            count_str
+                                .parse::<u32>()
+                                .map_err(|_| ProviderError::InvalidInput {
+                                    field: FAKE_FAIL_OPERATION_ENV.to_string(),
+                                    message: format!("invalid fault count in `{entry}`"),
+                                })?;
+                        (op.trim(), Some(count))
+                    }
+                    None => (entry, None),
+                };
+                if op.is_empty() {
+                    return Err(ProviderError::InvalidInput {
+                        field: FAKE_FAIL_OPERATION_ENV.to_string(),
+                        message: format!("missing operation name in `{entry}`"),
+                    });
+                }
+                faults.fail_operations.insert(op.to_string(), count);
+            }
+        }
+        if let Ok(raw) = env::var(FAKE_RATE_LIMIT_ENV) {
+            for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let parts: Vec<&str> = entry.split(':').collect();
+                if parts.len() < 2 || parts.len() > 3 || parts[0].trim().is_empty() {
+                    return Err(ProviderError::InvalidInput {
+                        field: FAKE_RATE_LIMIT_ENV.to_string(),
+                        message: format!(
+                            "expected `<operation>:<retry_after_secs>[:<count>]`, got `{entry}`"
+                        ),
+                    });
+                }
+                let retry_after =
+                    parts[1]
+                        .parse::<u64>()
+                        .map_err(|_| ProviderError::InvalidInput {
+                            field: FAKE_RATE_LIMIT_ENV.to_string(),
+                            message: format!("invalid retry_after seconds in `{entry}`"),
+                        })?;
+                let count = if parts.len() == 3 {
+                    Some(
+                        parts[2]
+                            .parse::<u32>()
+                            .map_err(|_| ProviderError::InvalidInput {
+                                field: FAKE_RATE_LIMIT_ENV.to_string(),
+                                message: format!("invalid rate-limit count in `{entry}`"),
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                faults
+                    .rate_limits
+                    .insert(parts[0].trim().to_string(), (retry_after, count));
+            }
+        }
+        if let Ok(raw) = env::var(FAKE_DELAY_MS_ENV) {
+            for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let Some((op, delay_str)) = entry.split_once(':') else {
+                    return Err(ProviderError::InvalidInput {
+                        field: FAKE_DELAY_MS_ENV.to_string(),
+                        message: format!("expected `<operation>:<delay_ms>`, got `{entry}`"),
+                    });
+                };
+                let delay_ms =
+                    delay_str
+                        .parse::<u64>()
+                        .map_err(|_| ProviderError::InvalidInput {
+                            field: FAKE_DELAY_MS_ENV.to_string(),
+                            message: format!("invalid delay ms in `{entry}`"),
+                        })?;
+                if op.trim().is_empty() {
+                    return Err(ProviderError::InvalidInput {
+                        field: FAKE_DELAY_MS_ENV.to_string(),
+                        message: format!("missing operation name in `{entry}`"),
+                    });
+                }
+                faults.delays_ms.insert(op.trim().to_string(), delay_ms);
+            }
+        }
+        Ok(faults)
+    }
+
+    fn take_fault(&mut self, operation: &str) -> (u64, Option<ProviderError>) {
+        let delay = self
+            .delays_ms
+            .get(operation)
+            .or_else(|| self.delays_ms.get("all"))
+            .copied()
+            .unwrap_or(0);
+
+        for key in [operation, "all"] {
+            if let Some((retry_after, remaining)) = self.rate_limits.get_mut(key) {
+                let retry = *retry_after;
+                let should_fire = match remaining {
+                    Some(0) => false,
+                    Some(n) => {
+                        *n -= 1;
+                        true
+                    }
+                    None => true,
+                };
+                if should_fire {
+                    return (
+                        delay,
+                        Some(ProviderError::RateLimited {
+                            scope: Some(operation.to_string()),
+                            retry_after: Some(std::time::Duration::from_secs(retry)),
+                        }),
+                    );
+                }
+            }
+        }
+
+        for key in [operation, "all"] {
+            if let Some(remaining) = self.fail_operations.get_mut(key) {
+                let should_fire = match remaining {
+                    Some(0) => false,
+                    Some(n) => {
+                        *n -= 1;
+                        true
+                    }
+                    None => true,
+                };
+                if should_fire {
+                    return (
+                        delay,
+                        Some(ProviderError::Provider(format!(
+                            "fake injected failure for `{operation}`"
+                        ))),
+                    );
+                }
+            }
+        }
+
+        (delay, None)
+    }
+}
+
 #[derive(Clone)]
 pub struct FakeProvider {
     id: ProviderId,
     scheme: UriScheme,
     state: Arc<Mutex<FakeState>>,
     observed: Arc<Mutex<Vec<ObservedRequest>>>,
+    faults: Arc<Mutex<FakeFaults>>,
     stale_playlist_creation: bool,
 }
 
@@ -151,11 +307,49 @@ impl FakeProvider {
             .map(|value| value.parse())
             .transpose()?
             .unwrap_or_default();
-        Ok(Self::with_identity(
+        Self::with_identity(
             ProviderId::new("fake").expect("built-in fake provider id is valid"),
             UriScheme::Fake,
             dataset,
-        ))
+        )
+        .with_env_faults()
+    }
+
+    pub fn with_env_faults(self) -> ProviderResult<Self> {
+        let faults = FakeFaults::from_env()?;
+        Ok(Self {
+            faults: Arc::new(Mutex::new(faults)),
+            ..self
+        })
+    }
+
+    pub async fn fail_next(&self, operation: &str, count: Option<u32>) {
+        self.faults
+            .lock()
+            .await
+            .fail_operations
+            .insert(operation.to_string(), count);
+    }
+
+    pub async fn rate_limit_next(
+        &self,
+        operation: &str,
+        retry_after_secs: u64,
+        count: Option<u32>,
+    ) {
+        self.faults
+            .lock()
+            .await
+            .rate_limits
+            .insert(operation.to_string(), (retry_after_secs, count));
+    }
+
+    pub async fn delay_operation(&self, operation: &str, delay_ms: u64) {
+        self.faults
+            .lock()
+            .await
+            .delays_ms
+            .insert(operation.to_string(), delay_ms);
     }
 
     /// Construct an isolated fake instance whose provider ID and URI scheme
@@ -286,6 +480,7 @@ impl FakeProvider {
                 devices: vec![device, inactive_device],
             })),
             observed: Arc::new(Mutex::new(Vec::new())),
+            faults: Arc::new(Mutex::new(FakeFaults::default())),
             stale_playlist_creation: dataset == FakeDataset::SpotifyStalePlaylistCreation,
         }
     }
@@ -299,6 +494,17 @@ impl FakeProvider {
             operation,
             priority: context.priority,
         });
+    }
+
+    async fn apply_faults(&self, operation: &'static str) -> ProviderResult<()> {
+        let (delay_ms, error) = self.faults.lock().await.take_fault(operation);
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        if let Some(error) = error {
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn ensure_own_uri(&self, uri: &ResourceUri) -> ProviderResult<()> {
@@ -399,6 +605,7 @@ impl MusicProvider for FakeProvider {
         request: SearchRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("search", context).await;
+        self.apply_faults("search").await?;
         let needle = request.query.to_ascii_lowercase();
         let state = self.state.lock().await;
         let values = state
@@ -422,6 +629,7 @@ impl MusicProvider for FakeProvider {
         uri: &ResourceUri,
     ) -> ProviderResult<Option<MediaItem>> {
         self.observe("media_item", context).await;
+        self.apply_faults("media_item").await?;
         self.ensure_own_uri(uri)?;
         Ok(self.state.lock().await.media.get(&uri.as_uri()).cloned())
     }
@@ -442,6 +650,7 @@ impl MusicProvider for FakeProvider {
         request: LibraryRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("library_items", context).await;
+        self.apply_faults("library_items").await?;
         if !self.capabilities().library.can_read(&request.kind) {
             return Err(ProviderError::unsupported(format!(
                 "library_items.{}",
@@ -491,6 +700,7 @@ impl MusicProvider for FakeProvider {
         page_request: PageRequest,
     ) -> ProviderResult<ProviderPage<Playlist>> {
         self.observe("playlists", context).await;
+        self.apply_faults("playlists").await?;
         let state = self.state.lock().await;
         page(
             state
@@ -509,6 +719,7 @@ impl MusicProvider for FakeProvider {
         uri: &ResourceUri,
     ) -> ProviderResult<Option<Playlist>> {
         self.observe("playlist", context).await;
+        self.apply_faults("playlist").await?;
         self.ensure_own_uri(uri)?;
         Ok(self
             .state
@@ -525,6 +736,7 @@ impl MusicProvider for FakeProvider {
         request: CollectionRequest,
     ) -> ProviderResult<AccessOutcome<ProviderPage<MediaItem>>> {
         self.observe("playlist_items", context).await;
+        self.apply_faults("playlist_items").await?;
         self.ensure_own_uri(&request.uri)?;
         let state = self.state.lock().await;
         let playlist =
@@ -575,6 +787,7 @@ impl MusicProvider for FakeProvider {
         mutation: &Mutation,
     ) -> ProviderResult<MutationReceipt> {
         self.observe("apply_mutation", context).await;
+        self.apply_faults("apply_mutation").await?;
         let mut state = self.state.lock().await;
         // DIVERGENCE FROM REAL ADAPTERS: the fake replays a mutation by its
         // `mutation_id`, returning the cached receipt without re-applying. The
@@ -615,16 +828,19 @@ impl RemoteTransport for FakeProvider {
 
     async fn playback(&self, context: RequestContext) -> ProviderResult<Playback> {
         self.observe("transport.playback", context).await;
+        self.apply_faults("transport.playback").await?;
         Ok(self.state.lock().await.playback_snapshot())
     }
 
     async fn devices(&self, context: RequestContext) -> ProviderResult<Vec<Device>> {
         self.observe("transport.devices", context).await;
+        self.apply_faults("transport.devices").await?;
         Ok(self.state.lock().await.devices.clone())
     }
 
     async fn queue(&self, context: RequestContext) -> ProviderResult<Queue> {
         self.observe("transport.queue", context).await;
+        self.apply_faults("transport.queue").await?;
         Ok(self.state.lock().await.queue.clone())
     }
 
@@ -633,9 +849,9 @@ impl RemoteTransport for FakeProvider {
         _context: RequestContext,
         command: TransportCommand,
     ) -> ProviderResult<TransportOutcome> {
-        // Transport writes always use the latency-sensitive lane.
         self.observe("transport.execute", RequestContext::PLAYBACK_CONTROL)
             .await;
+        self.apply_faults("transport.execute").await?;
         let mut state = self.state.lock().await;
         apply_transport(self, &mut state, command)?;
         Ok(TransportOutcome {
@@ -1429,6 +1645,58 @@ mod tests {
             .await?;
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(provider.playback(context).await?.progress_ms, duration_ms);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn injected_faults_rate_limit_error_and_delay_operations() -> ProviderResult<()> {
+        let provider = FakeProvider::new();
+        let context = RequestContext::FOREGROUND;
+
+        provider.rate_limit_next("playlists", 5, Some(1)).await;
+        let first = provider
+            .playlists(context, PageRequest::new(10, 0))
+            .await
+            .expect_err("first playlists call should rate limit");
+        assert!(matches!(
+            first,
+            ProviderError::RateLimited {
+                retry_after: Some(d),
+                ..
+            } if d == Duration::from_secs(5)
+        ));
+        assert!(provider
+            .playlists(context, PageRequest::new(10, 0))
+            .await
+            .is_ok());
+
+        provider.fail_next("playlist_items", Some(1)).await;
+        let playlist_uri = ResourceUri::parse("fake:playlist:playlist-1").expect("uri");
+        let failed = provider
+            .playlist_items(
+                context,
+                CollectionRequest {
+                    uri: playlist_uri.clone(),
+                    page: PageRequest::new(10, 0),
+                },
+            )
+            .await;
+        assert!(matches!(failed, Err(ProviderError::Provider(_))));
+        assert!(provider
+            .playlist_items(
+                context,
+                CollectionRequest {
+                    uri: playlist_uri,
+                    page: PageRequest::new(10, 0),
+                },
+            )
+            .await
+            .is_ok());
+
+        provider.delay_operation("transport.devices", 25).await;
+        let started = Instant::now();
+        let _ = provider.devices(context).await?;
+        assert!(started.elapsed() >= Duration::from_millis(20));
         Ok(())
     }
 }

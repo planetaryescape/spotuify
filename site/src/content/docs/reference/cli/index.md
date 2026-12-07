@@ -31,6 +31,7 @@ Commands:
   auth            Authentication-adjacent debug commands
   doctor          Check config, auth, Spotify API access, and visible devices
   daemon          Manage the local spotuify daemon
+  demo            Run spotuify against an isolated fake-provider sandbox without a real account
   mcp             Run the MCP server transport
   status          Print current playback state
   devices         List visible Spotify Connect devices

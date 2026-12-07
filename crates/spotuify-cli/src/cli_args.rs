@@ -925,3 +925,17 @@ pub enum GenerateCommand {
     /// Emit man-page source (groff) to stdout.
     ManPage,
 }
+
+#[derive(Subcommand)]
+pub enum DemoCommand {
+    /// Show whether demo mode is active and where its isolated profile lives.
+    Status {
+        /// Output format.
+        #[arg(long, value_enum, default_value = "table")]
+        format: OutputFormat,
+    },
+    /// Stop the demo daemon and return commands to your normal profile.
+    Exit,
+    /// Stop the demo daemon and wipe the isolated demo profile.
+    Reset,
+}

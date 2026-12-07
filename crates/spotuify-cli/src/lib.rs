@@ -6,6 +6,7 @@ pub mod agent_playlists;
 pub mod cli_args;
 pub mod commands;
 pub mod daemon_stdio;
+pub mod demo;
 pub mod output;
 pub mod selection;
 mod style;
@@ -13,7 +14,7 @@ mod style;
 pub mod actions;
 
 pub use cli_args::{
-    AlbumCommand, AlbumGroup, ArtistCommand, BookmarkCommand, LibraryCommand, LyricsCommand,
-    MprisCommand, NotificationCommand, PlaylistCommand, QueueCommand, RadioCommand,
+    AlbumCommand, AlbumGroup, ArtistCommand, BookmarkCommand, DemoCommand, LibraryCommand,
+    LyricsCommand, MprisCommand, NotificationCommand, PlaylistCommand, QueueCommand, RadioCommand,
     ReminderCommand, SearchSourceArg, ShowCommand, VizCommand,
 };

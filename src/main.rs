@@ -32,9 +32,9 @@ use crate::config::{
 use crate::output::OutputFormat;
 use spotuify_cli::cli_args::EventsFormat;
 use spotuify_cli::cli_args::{
-    AlbumCommand, ArtistCommand, BookmarkCommand, LibraryCommand, LyricsCommand, MprisCommand,
-    NotificationCommand, PlaylistCommand, QueueCommand, RadioCommand, ReminderCommand, ShowCommand,
-    VizCommand,
+    AlbumCommand, ArtistCommand, BookmarkCommand, DemoCommand, LibraryCommand, LyricsCommand,
+    MprisCommand, NotificationCommand, PlaylistCommand, QueueCommand, RadioCommand,
+    ReminderCommand, ShowCommand, VizCommand,
 };
 use spotuify_cli::SearchSourceArg as SearchSource;
 use spotuify_core::{MediaKind, ProviderId, ResourceUri, UriScheme};
@@ -110,6 +110,14 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
+    },
+    /// Run spotuify against an isolated fake-provider sandbox without a real account.
+    Demo {
+        #[command(subcommand)]
+        command: Option<DemoCommand>,
+        /// Start the isolated demo daemon without opening the TUI.
+        #[arg(long)]
+        no_tui: bool,
     },
     /// Run the MCP server transport.
     Mcp {
@@ -1159,6 +1167,20 @@ async fn run() -> Result<()> {
     // flag lands; the second parse below is a no-op cost-wise (clap
     // arg parsing is cheap) and keeps the rest of the code unchanged.
     let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Some(Command::Demo {
+            command: Some(DemoCommand::Reset),
+            ..
+        })
+    ) {
+        return spotuify_cli::demo::reset_demo().await;
+    }
+    if matches!(cli.command, Some(Command::Demo { .. })) {
+        spotuify_cli::demo::prepare_environment();
+    } else {
+        let _ = spotuify_cli::demo::apply_active_environment_if_unscoped();
+    }
     let log_format = match cli.log_format.as_deref() {
         Some("json") => logging::LogFormat::Json,
         Some("text") => logging::LogFormat::Text,
@@ -1236,6 +1258,25 @@ async fn run() -> Result<()> {
         },
         Some(Command::Doctor { format }) => doctor(format).await,
         Some(Command::Daemon { command }) => handle_daemon(command).await,
+        Some(Command::Demo { command, no_tui }) => match command {
+            Some(DemoCommand::Status { format }) => {
+                spotuify_cli::demo::print_demo_status(format).await
+            }
+            Some(DemoCommand::Exit) => spotuify_cli::demo::exit_demo().await,
+            Some(DemoCommand::Reset) => spotuify_cli::demo::reset_demo().await,
+            None => {
+                spotuify_cli::demo::start_demo_daemon().await?;
+                if no_tui {
+                    println!(
+                        "Demo mode active (instance `{}`). Run `spotuify demo exit` when finished.",
+                        spotuify_cli::demo::DEMO_INSTANCE
+                    );
+                    Ok(())
+                } else {
+                    run_tui_client_loop().await
+                }
+            }
+        },
         Some(Command::Mcp {
             http: Some(addr), ..
         }) => spotuify_mcp::http::serve(addr.parse().context("invalid MCP HTTP address")?).await,
