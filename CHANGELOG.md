@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.123](https://github.com/planetaryescape/spotuify/compare/v0.1.122...v0.1.123) (2026-12-07)
+
+- `spotuify doctor` and daemon status now report the embedded player as connected right after startup registration or reconnect, instead of waiting up to 60 seconds for the next background health probe.
+
 ## [0.1.122](https://github.com/planetaryescape/spotuify/compare/v0.1.121...v0.1.122) (2026-12-07)
 
 - The macOS in-app updater now verifies that each staged `Spotuify.app` carries a valid Apple Developer ID code signature for `com.bhekanik.spotuify` and team `WAVMJLFY95`, covering all architectures and nested binaries, before replacing the installed app.
