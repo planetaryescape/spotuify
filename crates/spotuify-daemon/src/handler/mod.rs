@@ -1711,10 +1711,11 @@ pub(crate) async fn handle_ops_undo(
                         {
                             return Err(err);
                         }
-                        return Err(err.context(format!(
-                            "bulk undo failed after {succeeded} completed reversal(s) ({skipped} skipped) at op {}",
+                        let detail = format!(
+                            "bulk undo failed after {succeeded} completed reversal(s) ({skipped} skipped) at op {}: {err}",
                             op.operation_id
-                        )));
+                        );
+                        return Err(err.context(detail));
                     }
                     succeeded += 1;
                 }
@@ -2009,10 +2010,18 @@ async fn sync_write_guard(
     tokio::time::timeout(SYNC_WRITE_GUARD_TIMEOUT, locks[0].clone().lock_owned())
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            let message = format!(
                 "timed out waiting for active sync on {} to finish; retry undo shortly",
                 provider
-            )
+            );
+            MutationRequestError {
+                kind: spotuify_protocol::IpcErrorKind::Timeout,
+                message: message.clone(),
+                retryable: true,
+                provider: Some(provider.clone()),
+                detail: Some(message),
+            }
+            .into()
         })
 }
 
