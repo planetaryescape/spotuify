@@ -14,6 +14,11 @@ const OVERRIDE_ENV_VARS: &[&str] = &[
     "SPOTUIFY_CONFIG_DIR",
     "SPOTUIFY_CACHE_DIR",
     "SPOTUIFY_LOG_DIR",
+    "SPOTUIFY_CACHE_DB",
+    "SPOTUIFY_SEARCH_INDEX",
+    "SPOTUIFY_ANALYTICS_DB",
+    "SPOTUIFY_PID_FILE",
+    "SPOTUIFY_CONFIG",
     "SPOTUIFY_FAKE_SPOTIFY_API_BASE",
     "SPOTUIFY_USE_FIRST_PARTY",
 ];
@@ -72,14 +77,10 @@ pub fn prepare_environment() {
 
 pub fn apply_active_environment_if_unscoped() -> bool {
     let explicitly_scoped = std::env::var_os("SPOTUIFY_INSTANCE").is_some()
-        || std::env::var_os("SPOTUIFY_SOCKET").is_some()
-        || std::env::var_os("SPOTUIFY_DATA_DIR").is_some()
-        || std::env::var_os("SPOTUIFY_CONFIG_DIR").is_some()
-        || std::env::var_os("SPOTUIFY_CACHE_DIR").is_some()
-        || std::env::var_os("SPOTUIFY_RUNTIME_DIR").is_some()
-        || std::env::var_os("SPOTUIFY_LOG_DIR").is_some()
         || std::env::var_os("SPOTUIFY_FAKE_SPOTIFY").is_some()
-        || std::env::var_os("SPOTUIFY_FAKE_SPOTIFY_API_BASE").is_some();
+        || OVERRIDE_ENV_VARS
+            .iter()
+            .any(|key| *key != "SPOTUIFY_USE_FIRST_PARTY" && std::env::var_os(key).is_some());
     if explicitly_scoped || !is_active() {
         return false;
     }
@@ -277,12 +278,16 @@ mod tests {
         let _g = ENV_LOCK.lock().expect("env lock");
         std::env::set_var("SPOTUIFY_SOCKET", "/tmp/live-prod.sock");
         std::env::set_var("SPOTUIFY_RUNTIME_DIR", "/tmp/live-prod-runtime");
+        std::env::set_var("SPOTUIFY_CACHE_DB", "/tmp/live-prod-cache.sqlite3");
+        std::env::set_var("SPOTUIFY_PID_FILE", "/tmp/live-prod.pid");
         std::env::set_var("SPOTUIFY_FAKE_SPOTIFY_API_BASE", "http://127.0.0.1:9999");
 
         prepare_environment();
 
         assert!(std::env::var_os("SPOTUIFY_SOCKET").is_none());
         assert!(std::env::var_os("SPOTUIFY_RUNTIME_DIR").is_none());
+        assert!(std::env::var_os("SPOTUIFY_CACHE_DB").is_none());
+        assert!(std::env::var_os("SPOTUIFY_PID_FILE").is_none());
         assert!(std::env::var_os("SPOTUIFY_FAKE_SPOTIFY_API_BASE").is_none());
         assert_eq!(
             std::env::var("SPOTUIFY_INSTANCE").as_deref(),

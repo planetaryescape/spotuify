@@ -364,12 +364,14 @@ async fn stop_process(
 pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
     let status = daemon_status().await?;
     if let Some(pid) = status.daemon_pid.filter(|_| status.socket_reachable) {
-        if let Some(owner) = service_manager::service_owning(pid) {
+        if let Some(owner) = service_manager::service_owning(pid).await {
             let current_exe = std::env::current_exe().ok();
-            let same_binary = current_exe
-                .as_deref()
-                .and_then(|exe| service_manager::service_restart_runs(&owner, exe))
-                .unwrap_or(true);
+            let same_binary = match current_exe.as_deref() {
+                Some(exe) => service_manager::service_restart_runs(&owner, exe)
+                    .await
+                    .unwrap_or(true),
+                None => true,
+            };
             if same_binary {
                 tracing::info!(
                     pid,
