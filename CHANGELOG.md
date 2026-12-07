@@ -2,10 +2,8 @@
 
 ## [0.1.123](https://github.com/planetaryescape/spotuify/compare/v0.1.122...v0.1.123) (2026-12-07)
 
-
-### Bug Fixes
-
-* **daemon:** mark embedded player health connected on register and reconnect ([8da4cb3](https://github.com/planetaryescape/spotuify/commit/8da4cb39854232dffc365cbac5dc8f690f7714f5))
+- `spotuify doctor` and daemon status now report the embedded player as connected right after startup registration or reconnect, instead of waiting up to 60 seconds for the next background health probe.
+- Updated `pin-project-lite` from yanked `0.2.17` to `0.2.19`, clearing the remaining warning from `cargo deny`.
 
 ## [0.1.122](https://github.com/planetaryescape/spotuify/compare/v0.1.121...v0.1.122) (2026-12-07)
 
