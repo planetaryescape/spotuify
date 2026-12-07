@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.121](https://github.com/planetaryescape/spotuify/compare/v0.1.120...v0.1.121) (2026-12-07)
+
+
+### Bug Fixes
+
+* make playlist unfollow and undo precise ([98f7704](https://github.com/planetaryescape/spotuify/commit/98f77043691bdafa0196918435d84000a32430c3))
+* **reliability:** repair idle sessions and playback polling ([c9e25eb](https://github.com/planetaryescape/spotuify/commit/c9e25eb07f4a1fe8b7522b6ec61ff62483b1b7fe))
+* **security:** harden MCP transports and local state ([89567a0](https://github.com/planetaryescape/spotuify/commit/89567a0702495377e3a4518bb41c4233a91bada9))
+
+
+### Performance
+
+* page library reads and rebuild search off the startup path ([3945562](https://github.com/planetaryescape/spotuify/commit/3945562f359095ca5a88584504239643bdd843fc))
+
+
+### Documentation
+
+* record round 4 security, reliability, performance and playlist decisions ([c34033b](https://github.com/planetaryescape/spotuify/commit/c34033b99dec7ae46345092bc5ed6833bd5d0a96))
+
 ## [0.1.120](https://github.com/planetaryescape/spotuify/compare/v0.1.119...v0.1.120) (2026-12-04)
 
 - Updated `axum` to 0.8 and refreshed 26 Rust dependencies, keeping local daemon-client IPC framing building cleanly on `tokio-util` 0.7.20.
