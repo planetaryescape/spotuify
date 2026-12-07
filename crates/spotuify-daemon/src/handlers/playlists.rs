@@ -750,6 +750,13 @@ pub(crate) async fn evict_cached_playlist(
     playlist_uri: &ResourceUri,
 ) -> anyhow::Result<()> {
     let _guard = playlist_cache_write_guard(state, provider).await;
+    evict_cached_playlist_unlocked(state, playlist_uri).await
+}
+
+pub(crate) async fn evict_cached_playlist_unlocked(
+    state: &DaemonState,
+    playlist_uri: &ResourceUri,
+) -> anyhow::Result<()> {
     let uri = playlist_uri.as_uri();
     state.store().evict_playlist(&uri).await?;
     state

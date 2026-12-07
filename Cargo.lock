@@ -5574,6 +5574,7 @@ dependencies = [
  "dirs",
  "fs2",
  "futures",
+ "libc",
  "parking_lot",
  "reqwest",
  "semver",
