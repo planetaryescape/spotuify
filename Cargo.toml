@@ -155,9 +155,7 @@ tempfile = "3"
 fs2 = "0.4"
 libc = "0.2"
 
-# Credentials — auth tokens are file-backed; `rpassword` is still used
-# directly by the OAuth prompt.
-rpassword = "7"
+# Credentials — auth tokens are file-backed.
 
 # Logging
 tracing = "0.1"
@@ -168,8 +166,7 @@ tracing-appender = "0.2"
 rand = "0.8"
 open = "5"
 
-# JSON Schema (Phase 8 MCP)
-schemars = "1.2"
+# HTTP transport (Phase 8 MCP)
 axum = "0.8"
 
 # Phase 14 system integration.
@@ -259,9 +256,8 @@ portaudio-backend = ["spotuify-player/portaudio-backend"]
 loopback-cpal = ["spotuify-daemon/loopback-cpal"]
 
 [dependencies]
-async-trait = { workspace = true }
 spotuify-core = { workspace = true }
-spotuify-protocol = { workspace = true }
+spotuify-protocol = { workspace = true, features = ["cli"] }
 spotuify-config = { workspace = true }
 spotuify-store = { workspace = true }
 spotuify-search = { workspace = true }
@@ -276,7 +272,6 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 dirs = { workspace = true }
 open = { workspace = true }
-rpassword = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -320,12 +315,10 @@ tempfile = { workspace = true }
 toml = { workspace = true }
 
 [profile.dev]
-debug = 1
-split-debuginfo = "unpacked"
+debug = "line-tables-only"
 
-[profile.test]
-debug = 1
-split-debuginfo = "unpacked"
+[profile.dev.package."*"]
+opt-level = 1
 
 [profile.release]
 lto = "thin"

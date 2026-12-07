@@ -15,6 +15,12 @@ cargo run -- doctor
 cargo run
 ```
 
+For fast TUI-only iteration against an already running daemon (skips linking the daemon, `librespot`, and `tantivy`):
+
+```bash
+cargo run -p spotuify-tui --bin spotuify-tui
+```
+
 ## Non-negotiables
 
 - Player reliability first.

@@ -14,12 +14,9 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
 image = { workspace = true }
-dirs = { workspace = true }
 parking_lot = { workspace = true }
 
 # Phase 14 system-integration crates (workspace versions wired below).
