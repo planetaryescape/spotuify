@@ -23,7 +23,6 @@ embedded-playback = [
     "dep:librespot-oauth",
     "dep:librespot-metadata",
     "dep:librespot-playback",
-    "dep:librespot-protocol",
 ]
 
 # Phase 9.5 audio backend matrix. Pick exactly one alongside
@@ -62,7 +61,6 @@ librespot-connect = { workspace = true, optional = true }
 librespot-oauth = { workspace = true, optional = true }
 librespot-metadata = { workspace = true, optional = true }
 librespot-playback = { workspace = true, optional = true }
-librespot-protocol = { workspace = true, optional = true }
 # Enumerate local audio output devices for the output picker / default-output
 # follower. Rodio uses cpal directly; on macOS PortAudio exposes the same
 # CoreAudio display names, so the selected name still matches librespot.

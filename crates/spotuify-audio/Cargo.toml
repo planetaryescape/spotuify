@@ -15,7 +15,6 @@ loopback-cpal = ["dep:cpal"]
 loopback-pipewire = []
 
 [dependencies]
-spotuify-core = { workspace = true }
 realfft = "3.4"
 tokio = { workspace = true }
 tracing = { workspace = true }

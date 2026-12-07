@@ -1557,12 +1557,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
-name = "dyn-clone"
-version = "1.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
 name = "either"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4906,17 +4900,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
 
 [[package]]
-name = "rpassword"
-version = "7.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
-dependencies = [
- "libc",
- "rtoolbox",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4934,16 +4917,6 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rtoolbox"
-version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50a0e551c1e27e1731aba276dbeaeac73f53c7cd34d1bda485d02bd1e0f36844"
-dependencies = [
- "libc",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5076,31 +5049,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "schemars"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
-dependencies = [
- "dyn-clone",
- "ref-cast",
- "schemars_derive",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "schemars_derive"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_derive_internals",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5193,17 +5141,6 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "serde_derive_internals"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5532,14 +5469,12 @@ version = "0.1.125"
 dependencies = [
  "anyhow",
  "assert_cmd",
- "async-trait",
  "clap",
  "clap_complete",
  "clap_mangen",
  "dirs",
  "insta",
  "open",
- "rpassword",
  "serde_json",
  "spotuify-cli",
  "spotuify-config",
@@ -5569,7 +5504,6 @@ dependencies = [
  "pretty_assertions",
  "realfft",
  "serde",
- "spotuify-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5584,7 +5518,6 @@ dependencies = [
  "chrono",
  "clap",
  "clap_complete",
- "clap_mangen",
  "futures",
  "iana-time-zone",
  "owo-colors",
@@ -5708,12 +5641,10 @@ version = "0.1.125"
 dependencies = [
  "anyhow",
  "axum",
- "dirs",
  "futures",
  "insta",
  "pretty_assertions",
  "reqwest",
- "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5743,7 +5674,6 @@ dependencies = [
  "librespot-metadata",
  "librespot-oauth",
  "librespot-playback",
- "librespot-protocol",
  "parking_lot",
  "serde",
  "sha1 0.11.0",
@@ -5809,7 +5739,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
- "dirs",
  "fs2",
  "futures",
  "open",
@@ -5817,7 +5746,6 @@ dependencies = [
  "pretty_assertions",
  "rand 0.8.6",
  "reqwest",
- "rpassword",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5839,7 +5767,6 @@ name = "spotuify-store"
 version = "0.1.125"
 dependencies = [
  "anyhow",
- "dirs",
  "serde_json",
  "spotuify-core",
  "spotuify-protocol",
@@ -5870,15 +5797,12 @@ name = "spotuify-system"
 version = "0.1.125"
 dependencies = [
  "anyhow",
- "dirs",
  "discord-rich-presence",
  "image",
  "notify-rust",
  "parking_lot",
  "pretty_assertions",
  "reqwest",
- "serde",
- "serde_json",
  "sha2 0.11.3",
  "souvlaki",
  "spotuify-core",
@@ -5897,15 +5821,12 @@ version = "0.1.125"
 dependencies = [
  "anyhow",
  "chrono",
- "clap",
  "crossterm",
- "dirs",
  "futures",
  "image",
  "insta",
  "ratatui",
  "ratatui-image",
- "reqwest",
  "serde",
  "serde_json",
  "spotuify-core",

@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 description = "IPC wire protocol shared between spotuify daemon, CLI, TUI, and MCP server. Depends only on spotuify-core."
 
+[features]
+default = []
+cli = ["dep:clap"]
+
 [dependencies]
 spotuify-core = { workspace = true }
 
@@ -19,7 +23,7 @@ anyhow = { workspace = true }
 futures = { workspace = true }
 dirs = { workspace = true }
 tracing = { workspace = true }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

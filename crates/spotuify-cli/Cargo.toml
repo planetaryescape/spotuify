@@ -8,13 +8,12 @@ description = "CLI commands, output renderers, and selection logic."
 
 [dependencies]
 spotuify-core = { workspace = true }
-spotuify-protocol = { workspace = true }
+spotuify-protocol = { workspace = true, features = ["cli"] }
 spotuify-launcher = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
-clap_mangen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

@@ -6,12 +6,15 @@ license.workspace = true
 publish = false
 description = "Ratatui frontend for the daemon-backed spotuify client."
 
+[[bin]]
+name = "spotuify-tui"
+path = "src/bin/spotuify-tui.rs"
+
 [dependencies]
 spotuify-core = { workspace = true }
 spotuify-protocol = { workspace = true }
 
 anyhow = { workspace = true }
-clap = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 ratatui-image = { workspace = true }
@@ -24,8 +27,6 @@ serde_json = { workspace = true }
 futures = { workspace = true }
 chrono = { workspace = true }
 url = { workspace = true }
-dirs = { workspace = true }
-reqwest = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
