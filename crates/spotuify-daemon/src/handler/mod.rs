@@ -1693,13 +1693,30 @@ pub(crate) async fn handle_ops_undo(
                     .store()
                     .record_bulk_undo_candidates(undo_op_id, &ops)
                     .await?;
-                for op in &ops {
+                let total = ops.len();
+                let mut succeeded: u32 = 0;
+                for (index, op) in ops.iter().enumerate() {
                     let child_mutation_id = derived_mutation_uuid(undo_op_id.0, op.operation_id.0);
-                    undo_single(state, op, undo_op_id, child_mutation_id, false, force).await?;
+                    if let Err(err) =
+                        undo_single(state, op, undo_op_id, child_mutation_id, false, force).await
+                    {
+                        if succeeded == 0 {
+                            return Err(err);
+                        }
+                        let skipped = (total - index - 1) as u32;
+                        return Ok(ResponseData::OperationUndoResult {
+                            undo_op_id,
+                            succeeded,
+                            skipped,
+                            errors: vec![format!("op {} failed: {err}", op.operation_id)],
+                            preview: vec![],
+                        });
+                    }
+                    succeeded += 1;
                 }
                 Ok(ResponseData::OperationUndoResult {
                     undo_op_id,
-                    succeeded: ops.len() as u32,
+                    succeeded,
                     skipped: 0,
                     errors: vec![],
                     preview: vec![],
@@ -1947,6 +1964,16 @@ fn with_undo_conflict_hint(error: anyhow::Error, force: bool) -> anyhow::Error {
     error.context(message)
 }
 
+async fn sync_write_guard(
+    state: &DaemonState,
+    provider: &ProviderId,
+    target: spotuify_protocol::SyncTargetData,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    use spotuify_sync::SyncContext as _;
+    let locks = state.sync_locks_for(provider.as_str(), target);
+    locks[0].clone().lock_owned().await
+}
+
 pub(crate) async fn apply_reversal(
     state: &std::sync::Arc<DaemonState>,
     plan: &spotuify_protocol::ReversalPlan,
@@ -2008,6 +2035,12 @@ pub(crate) async fn apply_reversal(
             version_token,
         } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Playlists,
+            )
+            .await;
             let items = uris
                 .iter()
                 .zip(positions)
@@ -2033,6 +2066,12 @@ pub(crate) async fn apply_reversal(
             version_token,
         } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Playlists,
+            )
+            .await;
             let items = items
                 .iter()
                 .map(|(uri, position)| {
@@ -2053,11 +2092,17 @@ pub(crate) async fn apply_reversal(
         }
         P::PlaylistDelete { playlist_id } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Playlists,
+            )
+            .await;
             let mutation = Mutation::PlaylistUnfollow {
                 playlist_uri: playlist_uri.clone(),
             };
             let applied = apply_checked_reversal(provider.as_ref(), mutation_id, &mutation).await?;
-            crate::handlers::playlists::evict_cached_playlist(state, provider.id(), &playlist_uri)
+            crate::handlers::playlists::evict_cached_playlist_unlocked(state, &playlist_uri)
                 .await
                 .map_err(|error| {
                     provider_mutation_reconciliation_required_after_local_failure(
@@ -2082,6 +2127,12 @@ pub(crate) async fn apply_reversal(
             version_token,
         } => {
             let (provider, playlist_uri) = provider_playlist_resource(state, playlist_id).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Playlists,
+            )
+            .await;
             let mutation = Mutation::PlaylistReorder {
                 playlist_uri,
                 range_start: *range_start,
@@ -2096,6 +2147,12 @@ pub(crate) async fn apply_reversal(
         P::LibraryUnsave { uri } => {
             let resource = ResourceUri::parse(uri)?;
             let provider = state.provider_for_uri(&resource).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Library,
+            )
+            .await;
             let mutation = Mutation::LibraryUnsave {
                 uris: vec![resource],
             };
@@ -2104,11 +2161,14 @@ pub(crate) async fn apply_reversal(
                 .map(Some)
         }
         P::LibrarySave { uri, .. } => {
-            // `prior_added_at_ms` is recorded for forensics only —
-            // Spotify's save endpoint always sets `added_at` to now.
-            // Documented limitation; surfaced in `ops show --diff`.
             let resource = ResourceUri::parse(uri)?;
             let provider = state.provider_for_uri(&resource).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Library,
+            )
+            .await;
             let mutation = Mutation::LibrarySave {
                 uris: vec![resource],
             };
@@ -2117,11 +2177,14 @@ pub(crate) async fn apply_reversal(
                 .map(Some)
         }
         P::Like { uri } => {
-            // Like ≡ library_save for tracks; the protocol keeps Like
-            // distinct from LibrarySave for clarity in the op log even
-            // though Spotify's endpoint is the same.
             let resource = ResourceUri::parse(uri)?;
             let provider = state.provider_for_uri(&resource).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Library,
+            )
+            .await;
             let mutation = Mutation::LibrarySave {
                 uris: vec![resource],
             };
@@ -2132,6 +2195,12 @@ pub(crate) async fn apply_reversal(
         P::Unlike { uri } => {
             let resource = ResourceUri::parse(uri)?;
             let provider = state.provider_for_uri(&resource).await?;
+            let _sync_guard = sync_write_guard(
+                state,
+                provider.id(),
+                spotuify_protocol::SyncTargetData::Library,
+            )
+            .await;
             let mutation = Mutation::LibraryUnsave {
                 uris: vec![resource],
             };

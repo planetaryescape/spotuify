@@ -52,6 +52,9 @@ uuid = { workspace = true }
 reqwest = { workspace = true }
 semver = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [features]
 default = []
 # Passthrough: when set, Spotify providers can supply an embedded player.

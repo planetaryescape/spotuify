@@ -1,9 +1,7 @@
 # Daily retention does not bound log storage
 
-Baseline: `origin/main` at `b21ab30dac8450e36f753e9a0e0c4ecdaa9b7b3e`, `crates/spotuify-daemon/src/logging.rs:44-55`. Seven daily files can each grow without a byte limit. The separate tail reader correction does not itself cap disk usage.
+Status: resolved in `crates/spotuify-daemon/src/logging.rs`.
 
-Reuse lead: mxr `origin/main` at `3f111fb79440068663286de804909e918467ab48`, `crates/daemon/src/logging.rs` 401 lines, introduced by `83b54c0a312c32f85bee9b9f301f617b28d14535`. Read the current mechanism and dependencies before copying.
+`BoundedLogWriter` replaces unbounded daily rotation with a cross-process file lock (`.spotuify-log.lock`), byte-capped active file (`spotuify.log`, default 10 MiB via `SPOTUIFY_LOG_MAX_SIZE_MB`), bounded rotated archive count (`spotuify.<seq>.log`, default 7 files via `SPOTUIFY_LOG_MAX_FILES`), `O_NOFOLLOW` and mode `0600` on Unix, and pruning of legacy `spotuify.log.YYYY-MM-DD` files within the same file budget.
 
-Next action: establish a byte/file retention budget and adapt the proven cross-process rotation mechanism. Keep active writers and readers consistent. Do not truncate or remove the live user's logs during investigation.
-
-Done when concurrent writers cannot exceed the documented bounded retention window indefinitely, rotation survives restarts, and log tail still reports clear bounded output. Use fixture directories and boundary tests.
+Verified by unit tests in `crates/spotuify-daemon/src/logging.rs` covering rollover at the exact byte budget, pruning of excess and legacy daily archives, invalid cap rejection, and `read_tail` continuity.

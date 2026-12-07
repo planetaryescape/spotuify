@@ -10,6 +10,8 @@
 //! loop). `start_daemon_background` here spawns `spotuify daemon start
 //! --foreground` as a detached subprocess; that child runs the daemon.
 
+mod service_manager;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
@@ -119,6 +121,7 @@ pub async fn start_daemon_background() -> Result<Option<DaemonStatus>> {
     let mut command = Command::new(exe);
     command
         .args(["daemon", "start", "--foreground"])
+        .env("SPOTUIFY_DAEMON_CLIENT_AUTOSTART", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -359,6 +362,40 @@ async fn stop_process(
 }
 
 pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
+    let status = daemon_status().await?;
+    if let Some(pid) = status.daemon_pid.filter(|_| status.socket_reachable) {
+        if let Some(owner) = service_manager::service_owning(pid) {
+            let current_exe = std::env::current_exe().ok();
+            let same_binary = current_exe
+                .as_deref()
+                .and_then(|exe| service_manager::service_restart_runs(pid, exe))
+                .unwrap_or(true);
+            if same_binary {
+                tracing::info!(
+                    pid,
+                    service = %owner.describe(),
+                    "restarting supervised spotuify daemon through its service manager"
+                );
+                owner.restart()?;
+                let deadline = tokio::time::Instant::now() + START_DAEMON_TIMEOUT;
+                loop {
+                    if let Ok(next) = daemon_status().await {
+                        if next.running && next.socket_reachable && next.daemon_pid != Some(pid) {
+                            return Ok(Some(next));
+                        }
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        anyhow::bail!(
+                            "supervised spotuify daemon ({}) did not come back within {}s",
+                            owner.describe(),
+                            START_DAEMON_TIMEOUT.as_secs()
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
     stop_daemon().await?;
     start_daemon_background().await
 }
