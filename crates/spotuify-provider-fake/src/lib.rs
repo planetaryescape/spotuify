@@ -376,6 +376,10 @@ impl FakeProvider {
     }
 
     pub async fn fail_next(&self, operation: &str, count: Option<u32>) {
+        assert!(
+            KNOWN_FAULT_OPERATIONS.contains(&operation),
+            "unknown fault operation `{operation}`"
+        );
         self.faults
             .lock()
             .await
@@ -389,6 +393,10 @@ impl FakeProvider {
         retry_after_secs: u64,
         count: Option<u32>,
     ) {
+        assert!(
+            KNOWN_FAULT_OPERATIONS.contains(&operation),
+            "unknown fault operation `{operation}`"
+        );
         self.faults
             .lock()
             .await
@@ -397,6 +405,10 @@ impl FakeProvider {
     }
 
     pub async fn delay_operation(&self, operation: &str, delay_ms: u64) {
+        assert!(
+            KNOWN_FAULT_OPERATIONS.contains(&operation),
+            "unknown fault operation `{operation}`"
+        );
         self.faults
             .lock()
             .await
@@ -1767,5 +1779,55 @@ mod tests {
             Err(ProviderError::InvalidInput { .. })
         ));
         Ok(())
+    }
+
+    #[test]
+    fn fault_env_parser_handles_valid_and_invalid_specs() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        for key in [
+            FAKE_FAIL_OPERATION_ENV,
+            FAKE_RATE_LIMIT_ENV,
+            FAKE_DELAY_MS_ENV,
+        ] {
+            env::remove_var(key);
+        }
+
+        env::set_var(FAKE_FAIL_OPERATION_ENV, "search:2,playlists");
+        env::set_var(FAKE_RATE_LIMIT_ENV, "apply_mutation:10:1,all:3");
+        env::set_var(FAKE_DELAY_MS_ENV, "transport.devices:15");
+        let parsed = FakeFaults::from_env().expect("valid env faults");
+        assert_eq!(parsed.fail_operations.get("search"), Some(&Some(2)));
+        assert_eq!(parsed.fail_operations.get("playlists"), Some(&None));
+        assert_eq!(
+            parsed.rate_limits.get("apply_mutation"),
+            Some(&(10, Some(1)))
+        );
+        assert_eq!(parsed.rate_limits.get("all"), Some(&(3, None)));
+        assert_eq!(parsed.delays_ms.get("transport.devices"), Some(&15));
+
+        env::set_var(FAKE_RATE_LIMIT_ENV, "search:bad:1");
+        assert!(matches!(
+            FakeFaults::from_env(),
+            Err(ProviderError::InvalidInput { .. })
+        ));
+        env::set_var(FAKE_RATE_LIMIT_ENV, ":5:1");
+        assert!(matches!(
+            FakeFaults::from_env(),
+            Err(ProviderError::InvalidInput { .. })
+        ));
+        env::set_var(FAKE_RATE_LIMIT_ENV, "search:5:1:extra");
+        assert!(matches!(
+            FakeFaults::from_env(),
+            Err(ProviderError::InvalidInput { .. })
+        ));
+
+        for key in [
+            FAKE_FAIL_OPERATION_ENV,
+            FAKE_RATE_LIMIT_ENV,
+            FAKE_DELAY_MS_ENV,
+        ] {
+            env::remove_var(key);
+        }
     }
 }

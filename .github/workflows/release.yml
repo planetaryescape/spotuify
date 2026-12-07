@@ -334,7 +334,7 @@ jobs:
           ACTUAL_VERSION="$(spotuify --version)"
           echo "$ACTUAL_VERSION"
           case "$ACTUAL_VERSION" in
-            "spotuify ${EXPECTED_VERSION}"*) ;;
+            "spotuify ${EXPECTED_VERSION}"|"spotuify ${EXPECTED_VERSION} "*) ;;
             *)
               echo "::error ::Homebrew installed '${ACTUAL_VERSION}', expected 'spotuify ${EXPECTED_VERSION}'"
               exit 1

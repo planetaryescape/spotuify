@@ -69,4 +69,13 @@ if output="$(bash "${script}" --merge-with main 2>&1)"; then
 fi
 grep -q "spotuify-new 0.1.125" <<< "${output}" || fail "the new crate was not named: ${output}"
 
+git checkout -q -b conflict-branch main~1
+write_workspace 0.1.125 spotuify:0.1.125 spotuify-core:0.1.125
+perl -0pi -e 's/0\.1\.125/0.1.999/g' Cargo.lock
+commit_all "chore: conflicting lockfile edit"
+if output="$(bash "${script}" --merge-with main 2>&1)"; then
+  fail "a conflicting merge passed"
+fi
+grep -q "does not merge cleanly" <<< "${output}" || fail "the merge conflict was not reported: ${output}"
+
 echo "check_lockfile_versions_test: ok"

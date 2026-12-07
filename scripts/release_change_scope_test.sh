@@ -108,7 +108,7 @@ output="$(bash scripts/release_change_scope.sh "${baseline}" HEAD)"
 assert_output "${output}" "cli_changed=false"
 assert_output "${output}" "has_artifacts=false"
 
-for build_path in .github/actions/self-hosted-rust-home/action.yml scripts/ci-cargo scripts/sign_macos_cli.sh; do
+for build_path in .github/actions/self-hosted-rust-home/action.yml scripts/ci-cargo scripts/sign_macos_cli.sh scripts/publish_github_release.sh scripts/release_version_gate.sh scripts/verify_release_checksums.sh; do
   reset_fixture
   mkdir -p "$(dirname "$build_path")"
   echo '# build support' > "$build_path"

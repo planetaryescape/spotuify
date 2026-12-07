@@ -13,7 +13,7 @@ if ! grep -Fq '"draft": true' release-please-config.json || ! grep -Fq '"force-t
   exit 1
 fi
 
-if ! grep -Fq '"path": "Cargo.lock"' release-please-config.json || ! grep -Fq 'sqlx-sqlite' release-please-config.json; then
+if ! grep -Fq '"path": "Cargo.lock"' release-please-config.json || ! grep -Fq '@.name.value != \"sqlx-sqlite\"' release-please-config.json; then
   echo "release-please-config.json must update Cargo.lock in-repo versions while excluding sqlx-sqlite." >&2
   exit 1
 fi
@@ -57,8 +57,8 @@ if grep -Fq 'setup-homebrew' <<<"$tap_job" || grep -Fq 'bubblewrap' <<<"$tap_job
   exit 1
 fi
 
-if ! grep -Fq 'git -C tap push origin HEAD:main' <<<"$tap_job"; then
-  echo "The homebrew tap update job must push Formula/spotuify.rb." >&2
+if ! grep -Fq 'git -C tap add Formula/spotuify.rb' <<<"$tap_job" || ! grep -Fq 'git -C tap push origin HEAD:main' <<<"$tap_job"; then
+  echo "The homebrew tap update job must add and push Formula/spotuify.rb." >&2
   exit 1
 fi
 
@@ -72,7 +72,7 @@ if ! grep -Fq 'needs: [plan, homebrew]' <<<"$verify_job"; then
   exit 1
 fi
 
-if ! grep -Fq 'EXPECTED_VERSION=' <<<"$verify_job" || ! grep -Fq 'GITHUB_REF_NAME' <<<"$verify_job"; then
+if ! grep -Fq 'EXPECTED_VERSION="${GITHUB_REF_NAME#v}"' <<<"$verify_job" || ! grep -Fq '"spotuify ${EXPECTED_VERSION}"|"spotuify ${EXPECTED_VERSION} "*)' <<<"$verify_job"; then
   echo "The homebrew-verify job must assert the installed spotuify version matches GITHUB_REF_NAME." >&2
   exit 1
 fi

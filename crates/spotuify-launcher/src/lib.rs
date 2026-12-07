@@ -378,28 +378,22 @@ pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
                 );
                 let deadline = tokio::time::Instant::now() + START_DAEMON_TIMEOUT;
                 let owner_desc = owner.describe();
-                let restart_owner = owner.clone();
+                let previous_uptime = status.uptime_secs;
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                match tokio::time::timeout(
-                    remaining,
-                    tokio::task::spawn_blocking(move || restart_owner.restart()),
-                )
-                .await
-                {
-                    Ok(Ok(Ok(()))) => {}
-                    Ok(Ok(Err(err))) => return Err(err),
-                    Ok(Err(join_err)) => {
-                        anyhow::bail!("service manager restart task failed: {join_err}")
-                    }
-                    Err(_) => anyhow::bail!(
-                        "service manager restart ({owner_desc}) timed out after {}s",
-                        START_DAEMON_TIMEOUT.as_secs()
-                    ),
-                }
+                owner.restart_with_timeout(remaining).await?;
+                let mut saw_down = false;
                 loop {
-                    if let Ok(next) = daemon_status().await {
-                        if next.running && next.socket_reachable && next.daemon_pid != Some(pid) {
-                            return Ok(Some(next));
+                    match daemon_status().await {
+                        Ok(next) if next.running && next.socket_reachable => {
+                            let restarted = next.daemon_pid != Some(pid)
+                                || saw_down
+                                || next.uptime_secs < previous_uptime;
+                            if restarted {
+                                return Ok(Some(next));
+                            }
+                        }
+                        _ => {
+                            saw_down = true;
                         }
                     }
                     if tokio::time::Instant::now() >= deadline {
