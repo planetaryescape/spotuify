@@ -59,7 +59,16 @@ verify_assets() {
 }
 
 verify_published_checksums() {
-  local dl bad=0 f name
+  local dl bad=0 f name has_checksum=0
+  for f in "${assets[@]}"; do
+    if [[ "$(basename "$f")" == *.sha256 ]]; then
+      has_checksum=1
+      break
+    fi
+  done
+  if [[ "$has_checksum" -eq 0 ]]; then
+    return 0
+  fi
   dl="$(mktemp -d)" || return 1
   if ! gh release download "$tag" --pattern '*.sha256' --dir "$dl"; then
     echo "could not download published checksums of $tag" >&2
@@ -78,18 +87,40 @@ verify_published_checksums() {
   return "$bad"
 }
 
-if ! state="$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>&1)"; then
-  if grep -qi 'release not found' <<<"$state"; then
-    state="absent"
-  else
-    echo "could not look up release $tag: $state" >&2
-    exit 1
+lookup_draft_state() {
+  local out
+  if ! out="$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>&1)"; then
+    if grep -qi 'release not found' <<<"$out"; then
+      echo "absent"
+      return 0
+    fi
+    echo "could not look up release $tag: $out" >&2
+    return 1
   fi
-fi
+  echo "$out"
+}
+
+wait_attempts="${PUBLISH_RELEASE_DRAFT_WAIT_ATTEMPTS:-3}"
+wait_seconds="${PUBLISH_RELEASE_DRAFT_WAIT_SECONDS:-5}"
+state="$(lookup_draft_state)"
+attempt=1
+while [[ "$state" == "absent" && "$attempt" -lt "$wait_attempts" ]]; do
+  sleep "$wait_seconds"
+  state="$(lookup_draft_state)"
+  attempt=$((attempt + 1))
+done
 
 case "$state" in
   absent)
-    gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$notes_file"
+    if ! create_err="$(gh release create "$tag" --draft --verify-tag --title "$tag" --notes-file "$notes_file" 2>&1)"; then
+      rechecked="$(lookup_draft_state)"
+      if [[ "$rechecked" == "true" ]]; then
+        gh release edit "$tag" --notes-file "$notes_file"
+      else
+        echo "failed to create draft release $tag: $create_err" >&2
+        exit 1
+      fi
+    fi
     ;;
   true)
     gh release edit "$tag" --notes-file "$notes_file"

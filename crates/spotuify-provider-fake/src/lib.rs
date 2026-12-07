@@ -67,6 +67,39 @@ pub struct ObservedRequest {
     pub priority: RequestPriority,
 }
 
+const KNOWN_FAULT_OPERATIONS: &[&str] = &[
+    "all",
+    "search",
+    "media_item",
+    "recently_played",
+    "library_items",
+    "library_freshness_probe",
+    "playlists",
+    "playlist",
+    "playlist_items",
+    "album_tracks",
+    "artist_albums",
+    "show_episodes",
+    "apply_mutation",
+    "transport.playback",
+    "transport.devices",
+    "transport.queue",
+    "transport.execute",
+];
+
+fn validate_fault_operation(field: &str, op: &str) -> ProviderResult<()> {
+    if KNOWN_FAULT_OPERATIONS.contains(&op) {
+        return Ok(());
+    }
+    Err(ProviderError::InvalidInput {
+        field: field.to_string(),
+        message: format!(
+            "unknown fault operation `{op}`; valid values: {}",
+            KNOWN_FAULT_OPERATIONS.join(", ")
+        ),
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 struct FakeFaults {
     fail_operations: HashMap<String, Option<u32>>,
@@ -98,13 +131,22 @@ impl FakeFaults {
                         message: format!("missing operation name in `{entry}`"),
                     });
                 }
+                validate_fault_operation(FAKE_FAIL_OPERATION_ENV, op)?;
                 faults.fail_operations.insert(op.to_string(), count);
             }
         }
         if let Ok(raw) = env::var(FAKE_RATE_LIMIT_ENV) {
             for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let parts: Vec<&str> = entry.split(':').collect();
-                if parts.len() < 2 || parts.len() > 3 || parts[0].trim().is_empty() {
+                let Some((op_raw, rest)) = entry.split_once(':') else {
+                    return Err(ProviderError::InvalidInput {
+                        field: FAKE_RATE_LIMIT_ENV.to_string(),
+                        message: format!(
+                            "expected `<operation>:<retry_after_secs>[:<count>]`, got `{entry}`"
+                        ),
+                    });
+                };
+                let op = op_raw.trim();
+                if op.is_empty() {
                     return Err(ProviderError::InvalidInput {
                         field: FAKE_RATE_LIMIT_ENV.to_string(),
                         message: format!(
@@ -112,28 +154,36 @@ impl FakeFaults {
                         ),
                     });
                 }
+                let (retry_str, count_str) = match rest.split_once(':') {
+                    Some((r, c)) if !c.contains(':') => (r, Some(c)),
+                    Some(_) => {
+                        return Err(ProviderError::InvalidInput {
+                            field: FAKE_RATE_LIMIT_ENV.to_string(),
+                            message: format!(
+                                "expected `<operation>:<retry_after_secs>[:<count>]`, got `{entry}`"
+                            ),
+                        });
+                    }
+                    None => (rest, None),
+                };
+                validate_fault_operation(FAKE_RATE_LIMIT_ENV, op)?;
                 let retry_after =
-                    parts[1]
+                    retry_str
                         .parse::<u64>()
                         .map_err(|_| ProviderError::InvalidInput {
                             field: FAKE_RATE_LIMIT_ENV.to_string(),
                             message: format!("invalid retry_after seconds in `{entry}`"),
                         })?;
-                let count = if parts.len() == 3 {
-                    Some(
-                        parts[2]
-                            .parse::<u32>()
-                            .map_err(|_| ProviderError::InvalidInput {
-                                field: FAKE_RATE_LIMIT_ENV.to_string(),
-                                message: format!("invalid rate-limit count in `{entry}`"),
-                            })?,
-                    )
-                } else {
-                    None
+                let count = match count_str {
+                    Some(c) => Some(c.parse::<u32>().map_err(|_| ProviderError::InvalidInput {
+                        field: FAKE_RATE_LIMIT_ENV.to_string(),
+                        message: format!("invalid rate-limit count in `{entry}`"),
+                    })?),
+                    None => None,
                 };
                 faults
                     .rate_limits
-                    .insert(parts[0].trim().to_string(), (retry_after, count));
+                    .insert(op.to_string(), (retry_after, count));
             }
         }
         if let Ok(raw) = env::var(FAKE_DELAY_MS_ENV) {
@@ -151,13 +201,15 @@ impl FakeFaults {
                             field: FAKE_DELAY_MS_ENV.to_string(),
                             message: format!("invalid delay ms in `{entry}`"),
                         })?;
-                if op.trim().is_empty() {
+                let op = op.trim();
+                if op.is_empty() {
                     return Err(ProviderError::InvalidInput {
                         field: FAKE_DELAY_MS_ENV.to_string(),
                         message: format!("missing operation name in `{entry}`"),
                     });
                 }
-                faults.delays_ms.insert(op.trim().to_string(), delay_ms);
+                validate_fault_operation(FAKE_DELAY_MS_ENV, op)?;
+                faults.delays_ms.insert(op.to_string(), delay_ms);
             }
         }
         Ok(faults)
@@ -640,6 +692,7 @@ impl MusicProvider for FakeProvider {
         page_request: PageRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("recently_played", context).await;
+        self.apply_faults("recently_played").await?;
         let state = self.state.lock().await;
         page(media_for_uris(&state, &state.recent), page_request, 100)
     }
@@ -675,6 +728,7 @@ impl MusicProvider for FakeProvider {
         kind: MediaKind,
     ) -> ProviderResult<FreshnessProbe> {
         self.observe("library_freshness_probe", context).await;
+        self.apply_faults("library_freshness_probe").await?;
         let library_caps = self.capabilities().library;
         if !library_caps.freshness_probe || !library_caps.can_read(&kind) {
             return Err(ProviderError::unsupported(format!(
@@ -759,6 +813,7 @@ impl MusicProvider for FakeProvider {
         request: CollectionRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("album_tracks", context).await;
+        self.apply_faults("album_tracks").await?;
         relation_page(self, request, MediaKind::Album, 100).await
     }
 
@@ -768,6 +823,7 @@ impl MusicProvider for FakeProvider {
         request: CollectionRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("artist_albums", context).await;
+        self.apply_faults("artist_albums").await?;
         relation_page(self, request, MediaKind::Artist, 100).await
     }
 
@@ -777,6 +833,7 @@ impl MusicProvider for FakeProvider {
         request: CollectionRequest,
     ) -> ProviderResult<ProviderPage<MediaItem>> {
         self.observe("show_episodes", context).await;
+        self.apply_faults("show_episodes").await?;
         relation_page(self, request, MediaKind::Show, 100).await
     }
 
@@ -1697,6 +1754,18 @@ mod tests {
         let started = Instant::now();
         let _ = provider.devices(context).await?;
         assert!(started.elapsed() >= Duration::from_millis(20));
+
+        provider.fail_next("recently_played", Some(1)).await;
+        assert!(matches!(
+            provider
+                .recently_played(context, PageRequest::new(10, 0))
+                .await,
+            Err(ProviderError::Provider(_))
+        ));
+        assert!(matches!(
+            validate_fault_operation(FAKE_FAIL_OPERATION_ENV, "not_a_real_op"),
+            Err(ProviderError::InvalidInput { .. })
+        ));
         Ok(())
     }
 }

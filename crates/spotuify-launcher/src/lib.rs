@@ -368,7 +368,7 @@ pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
             let current_exe = std::env::current_exe().ok();
             let same_binary = current_exe
                 .as_deref()
-                .and_then(|exe| service_manager::service_restart_runs(pid, exe))
+                .and_then(|exe| service_manager::service_restart_runs(&owner, exe))
                 .unwrap_or(true);
             if same_binary {
                 tracing::info!(
@@ -376,8 +376,26 @@ pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
                     service = %owner.describe(),
                     "restarting supervised spotuify daemon through its service manager"
                 );
-                owner.restart()?;
                 let deadline = tokio::time::Instant::now() + START_DAEMON_TIMEOUT;
+                let owner_desc = owner.describe();
+                let restart_owner = owner.clone();
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(
+                    remaining,
+                    tokio::task::spawn_blocking(move || restart_owner.restart()),
+                )
+                .await
+                {
+                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(Err(err))) => return Err(err),
+                    Ok(Err(join_err)) => {
+                        anyhow::bail!("service manager restart task failed: {join_err}")
+                    }
+                    Err(_) => anyhow::bail!(
+                        "service manager restart ({owner_desc}) timed out after {}s",
+                        START_DAEMON_TIMEOUT.as_secs()
+                    ),
+                }
                 loop {
                     if let Ok(next) = daemon_status().await {
                         if next.running && next.socket_reachable && next.daemon_pid != Some(pid) {
@@ -386,8 +404,7 @@ pub async fn restart_daemon() -> Result<Option<DaemonStatus>> {
                     }
                     if tokio::time::Instant::now() >= deadline {
                         anyhow::bail!(
-                            "supervised spotuify daemon ({}) did not come back within {}s",
-                            owner.describe(),
+                            "supervised spotuify daemon ({owner_desc}) did not come back within {}s",
                             START_DAEMON_TIMEOUT.as_secs()
                         );
                     }

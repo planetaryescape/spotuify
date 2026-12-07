@@ -72,4 +72,9 @@ if ! grep -Fq 'needs: [plan, homebrew]' <<<"$verify_job"; then
   exit 1
 fi
 
+if ! grep -Fq 'EXPECTED_VERSION=' <<<"$verify_job" || ! grep -Fq 'GITHUB_REF_NAME' <<<"$verify_job"; then
+  echo "The homebrew-verify job must assert the installed spotuify version matches GITHUB_REF_NAME." >&2
+  exit 1
+fi
+
 echo "release_workflow_test: ok"

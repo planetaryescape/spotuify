@@ -9917,4 +9917,49 @@ red = "#EF3110""##;
         state.shutdown_search().await;
         state.shutdown_player().await;
     }
+
+    #[test]
+    fn bulk_undo_recovery_annotation_preserves_partial_mutation_safeguards() {
+        let target_op = spotuify_protocol::OperationId::new_v7();
+        let receipt_id = spotuify_protocol::ReceiptId::new_v7();
+        let bulk_op = spotuify_protocol::OperationId::new_v7();
+        let track = spotuify_core::ResourceUri::parse("spotify:track:t1").expect("track uri");
+        let mut err = anyhow::Error::new(crate::handler::PartialMutationError {
+            mutation: spotuify_core::Mutation::LibrarySave {
+                uris: vec![track.clone()],
+            },
+            provider: spotuify_core::ProviderId::new("spotify").expect("provider id"),
+            succeeded_uris: vec![track.clone()],
+            failed_uris: vec![track],
+            detail: "partial failure".to_string(),
+            message: None,
+            post_write_guard: Some(spotuify_store::PostWriteOperationGuard::DisableUndo(
+                target_op,
+            )),
+            operation_recovery: None,
+        });
+
+        assert!(crate::handler::annotate_recovery_error_for_bulk_undo(
+            &mut err, 2, 1, target_op
+        ));
+        let partial = err
+            .downcast_ref::<crate::handler::PartialMutationError>()
+            .expect("must keep outermost PartialMutationError for record_operation");
+        assert_eq!(
+            partial.post_write_guard,
+            Some(spotuify_store::PostWriteOperationGuard::DisableUndo(
+                target_op
+            ))
+        );
+        assert!(err
+            .to_string()
+            .contains("2 completed reversal(s) (1 skipped)"));
+        let res: anyhow::Result<()> = Err(err);
+        assert!(!crate::handler::error_reconciliations(&res, receipt_id, bulk_op).is_empty());
+
+        let mut plain = anyhow::anyhow!("clean pre-write error");
+        assert!(!crate::handler::annotate_recovery_error_for_bulk_undo(
+            &mut plain, 2, 1, target_op
+        ));
+    }
 }

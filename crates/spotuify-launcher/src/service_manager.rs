@@ -57,8 +57,8 @@ pub(crate) fn service_owning(pid: u32) -> Option<ServiceOwner> {
     }
 }
 
-pub(crate) fn service_restart_runs(pid: u32, current_exe: &Path) -> Option<bool> {
-    let program = process_executable(pid)?;
+pub(crate) fn service_restart_runs(owner: &ServiceOwner, current_exe: &Path) -> Option<bool> {
+    let program = configured_executable(owner)?;
     if !program.is_absolute() {
         return None;
     }
@@ -67,27 +67,56 @@ pub(crate) fn service_restart_runs(pid: u32, current_exe: &Path) -> Option<bool>
     Some(service_binary == current_binary)
 }
 
-#[cfg(target_os = "linux")]
-fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+fn configured_executable(owner: &ServiceOwner) -> Option<std::path::PathBuf> {
+    match owner {
+        ServiceOwner::SystemdUser { unit } => systemd_configured_executable(unit, true),
+        ServiceOwner::SystemdSystem { unit } => systemd_configured_executable(unit, false),
+        ServiceOwner::Launchd { label } => launchd_configured_executable(label),
+    }
 }
 
-#[cfg(target_os = "macos")]
-fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
-    let output = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
+fn systemd_configured_executable(unit: &str, user: bool) -> Option<std::path::PathBuf> {
+    let mut command = Command::new("systemctl");
+    if user {
+        command.arg("--user");
+    }
+    let output = command
+        .args(["show", "--property=ExecStart", "--value", unit])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!raw.is_empty()).then(|| std::path::PathBuf::from(raw))
+    systemd_exec_start_path(&String::from_utf8_lossy(&output.stdout))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_executable(_pid: u32) -> Option<std::path::PathBuf> {
-    None
+fn systemd_exec_start_path(raw: &str) -> Option<std::path::PathBuf> {
+    let marker = "path=";
+    let start = raw.find(marker)? + marker.len();
+    let rest = &raw[start..];
+    let end = rest.find(';').unwrap_or(rest.len());
+    let path = rest[..end].trim();
+    (!path.is_empty()).then(|| std::path::PathBuf::from(path))
+}
+
+fn launchd_configured_executable(label: &str) -> Option<std::path::PathBuf> {
+    let target = launchd_target(label).ok()?;
+    let output = Command::new("launchctl")
+        .args(["print", &target])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    launchd_program_path(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn launchd_program_path(output: &str) -> Option<std::path::PathBuf> {
+    output.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let value = trimmed.strip_prefix("program = ")?.trim();
+        (!value.is_empty()).then(|| std::path::PathBuf::from(value))
+    })
 }
 
 fn systemd_owner(pid: u32) -> Option<ServiceOwner> {
@@ -247,5 +276,21 @@ mod tests {
             Some("com.bhekanik.spotuify.daemon".into())
         );
         assert_eq!(launchd_label_for_pid(list, 9999), None);
+    }
+
+    #[test]
+    fn configured_executable_parsers_extract_paths() {
+        assert_eq!(
+            systemd_exec_start_path(
+                "{ path=/usr/local/bin/spotuify ; argv[]=/usr/local/bin/spotuify daemon start ; ignore_errors=no }"
+            ),
+            Some(std::path::PathBuf::from("/usr/local/bin/spotuify"))
+        );
+        assert_eq!(
+            launchd_program_path(
+                "gui/501/com.bhekanik.spotuify = {\n\tstate = running\n\tprogram = /opt/homebrew/bin/spotuify\n}\n"
+            ),
+            Some(std::path::PathBuf::from("/opt/homebrew/bin/spotuify"))
+        );
     }
 }
