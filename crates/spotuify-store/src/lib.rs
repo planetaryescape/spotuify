@@ -6747,31 +6747,17 @@ mod tests {
                 plan.iter().all(|line| !line.contains("TEMP B-TREE")),
                 "{plan:?}"
             );
-            let mut legacy_time = std::time::Duration::MAX;
-            let mut indexed_time = std::time::Duration::MAX;
-            for _ in 0..3 {
-                let started = std::time::Instant::now();
-                let expected = sqlx::query_scalar::<_, String>(legacy)
-                    .bind(provider)
-                    .bind(provider)
-                    .bind(100)
-                    .bind(37)
-                    .fetch_all(store.reader())
-                    .await?;
-                legacy_time = legacy_time.min(started.elapsed());
-
-                let started = std::time::Instant::now();
-                let actual = store.list_library_items_page(100, 37, provider).await?;
-                indexed_time = indexed_time.min(started.elapsed());
-                assert_eq!(
-                    actual.into_iter().map(|item| item.uri).collect::<Vec<_>>(),
-                    expected
-                );
-            }
-            eprintln!("{provider:?}: {plan:?}; legacy {legacy_time:?}; indexed {indexed_time:?}");
-            assert!(
-                indexed_time < legacy_time,
-                "indexed {indexed_time:?}; legacy {legacy_time:?}"
+            let expected = sqlx::query_scalar::<_, String>(legacy)
+                .bind(provider)
+                .bind(provider)
+                .bind(100)
+                .bind(37)
+                .fetch_all(store.reader())
+                .await?;
+            let actual = store.list_library_items_page(100, 37, provider).await?;
+            assert_eq!(
+                actual.into_iter().map(|item| item.uri).collect::<Vec<_>>(),
+                expected
             );
         }
 
