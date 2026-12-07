@@ -118,13 +118,15 @@ spotuify search "luther" --format json
 spotuify demo exit
 ```
 
-To reproduce rate limits, provider failures, or slow calls deterministically inside the isolated demo sandbox without affecting your live daemon:
+To reproduce a rate limit deterministically inside the isolated demo sandbox without affecting your live daemon:
 
 ```bash
 SPOTUIFY_FAKE_RATE_LIMIT=search:5:1 spotuify demo --no-tui
 spotuify search "luther" --source remote --format json
 spotuify demo exit
 ```
+
+Pass `SPOTUIFY_FAKE_FAIL_OPERATION` for provider failures or `SPOTUIFY_FAKE_DELAY_MS` for slow calls. See [Environment variables](/reference/config/#environment-variables) for the syntax.
 
 ### Login redirect fails with `localhost`
 
