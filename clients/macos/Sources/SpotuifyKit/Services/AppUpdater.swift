@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Observation
 import os
+import Security
 
 /// One-click in-app updater. Downloads the release DMG from GitHub,
 /// verifies its published SHA-256, mounts it, swaps this app bundle for
@@ -92,6 +93,7 @@ public final class AppUpdater {
                 // Stage outside the (about-to-be-detached) DMG volume.
                 let staged = try Self.stage(newApp)
                 tempDirs.append(staged.deletingLastPathComponent())
+                try Self.verifyCodeSignature(of: staged)
                 try Self.swapBundle(at: target, with: staged)
 
                 logger.info("updated app bundle at \(target.path) to \(version)")
@@ -105,6 +107,44 @@ public final class AppUpdater {
         switch outcome {
         case .success(let url): phase = .installed(url)
         case .failure(let error): phase = .failed(error.localizedDescription)
+        }
+    }
+
+    public nonisolated static let expectedBundleIdentifier = "com.bhekanik.spotuify"
+    public nonisolated static let expectedTeamIdentifier = "WAVMJLFY95"
+
+    public nonisolated static var codeSigningRequirement: String {
+        "identifier \"\(expectedBundleIdentifier)\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(expectedTeamIdentifier)\""
+    }
+
+    public nonisolated static func verifyCodeSignature(
+        of bundleURL: URL,
+        requirementString: String = AppUpdater.codeSigningRequirement
+    ) throws {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(
+            bundleURL as CFURL,
+            SecCSFlags(),
+            &staticCode
+        )
+        guard createStatus == errSecSuccess, let code = staticCode else {
+            throw UpdateError.signatureInvalid(status: createStatus)
+        }
+
+        var requirement: SecRequirement?
+        let reqStatus = SecRequirementCreateWithString(
+            requirementString as CFString,
+            SecCSFlags(),
+            &requirement
+        )
+        guard reqStatus == errSecSuccess, let req = requirement else {
+            throw UpdateError.signatureInvalid(status: reqStatus)
+        }
+
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
+        let validityStatus = SecStaticCodeCheckValidity(code, flags, req)
+        guard validityStatus == errSecSuccess else {
+            throw UpdateError.signatureInvalid(status: validityStatus)
         }
     }
 
@@ -304,6 +344,7 @@ enum UpdateError: LocalizedError {
     case badURL
     case downloadFailed(String)
     case checksumMismatch(expected: String, actual: String)
+    case signatureInvalid(status: OSStatus)
     case mountFailed
     case appMissingFromDMG
     case translocated
@@ -318,6 +359,8 @@ enum UpdateError: LocalizedError {
             return "Download failed: \(name). Use the releases page instead."
         case .checksumMismatch:
             return "Downloaded DMG failed checksum verification — not installing."
+        case .signatureInvalid(let status):
+            return "Downloaded app failed Apple Developer ID code-signature verification (OSStatus \(status)). Update cancelled."
         case .mountFailed:
             return "Could not mount the downloaded DMG."
         case .appMissingFromDMG:

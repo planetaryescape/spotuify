@@ -1858,3 +1858,16 @@ reconciliation path repairs the cache.
 Ambiguous playlist names return an error listing every matching URI and name.
 `playlist unfollow --dry-run` previews the resolved playlist and cached track
 count.
+
+### D-064: The macOS in-app updater pins Apple Developer ID signing (2026-12-07)
+
+`AppUpdater` previously checked only the `.sha256` file fetched from the same
+GitHub release as the DMG. Compromising release write access let an attacker
+replace both files.
+
+Before replacing the installed bundle, `AppUpdater.verifyCodeSignature` now
+checks the staged `Spotuify.app` with `SecStaticCodeCheckValidity` using
+`kSecCSCheckAllArchitectures | kSecCSCheckNestedCode`. The requirement pins the
+Apple Developer ID certificate chain, bundle identifier `com.bhekanik.spotuify`,
+and team identifier `WAVMJLFY95`. Unsigned, ad-hoc signed, foreign-signed, and
+tampered bundles fail verification before the bundle swap runs.
