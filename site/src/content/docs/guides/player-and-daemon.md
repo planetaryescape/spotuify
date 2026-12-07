@@ -64,8 +64,9 @@ spotuify daemon restart
 `spotuify --no-daemon-start status` refuses a stale daemon instead of replacing
 it. Use `daemon status --format json` to inspect the running version and build,
 then explicitly restart when ready. When `systemd --user` (Linux) or `launchd`
-(macOS) owns the running daemon, `spotuify daemon restart` delegates the restart
-to the service manager instead of spawning a second process.
+(macOS) owns the running daemon and its configured executable resolves to the
+current CLI binary, `spotuify daemon restart` delegates the restart to the
+service manager instead of spawning a second process.
 
 If a TUI is already open when you upgrade, it shows an `Update installed` banner; press `R` to restart the daemon onto the new build without quitting.
 
