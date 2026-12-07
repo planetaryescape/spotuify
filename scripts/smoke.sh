@@ -91,6 +91,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+fake_spotuify daemon start
 fake_spotuify doctor
 with_fake_daemon python3 "$(dirname "$0")/smoke_client_connections.py" "$SPOTUIFY_BIN"
 fake_spotuify devices --format json

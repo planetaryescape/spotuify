@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.125](https://github.com/planetaryescape/spotuify/compare/v0.1.124...v0.1.125) (2026-12-07)
+
+- Open two terminal players and the visualizer keeps its full frame rate while either window has focus. Closing a window releases its focus vote.
+- Use `spotuify daemon connect` to build a client in another language. Send one JSON request per line on stdin and read replies and playback events on stdout.
+- Updated the JSON parser to fix two security advisories that affect how it handles untrusted input ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)).
+
 ## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
 
 - `spotuify transfer` now keeps playback on the target device even if your Mac changes its default audio output during the hand-off, instead of letting the local player reclaim audio.
