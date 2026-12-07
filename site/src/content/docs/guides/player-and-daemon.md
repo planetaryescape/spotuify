@@ -63,7 +63,9 @@ spotuify daemon restart
 
 `spotuify --no-daemon-start status` refuses a stale daemon instead of replacing
 it. Use `daemon status --format json` to inspect the running version and build,
-then explicitly restart when ready.
+then explicitly restart when ready. When `systemd --user` (Linux) or `launchd`
+(macOS) owns the running daemon, `spotuify daemon restart` delegates the restart
+to the service manager instead of spawning a second process.
 
 If a TUI is already open when you upgrade, it shows an `Update installed` banner; press `R` to restart the daemon onto the new build without quitting.
 
@@ -140,6 +142,15 @@ macOS](/reference/troubleshooting/#music-shows-playing-but-is-silent-on-macos).
 ```bash
 spotuify config set player.bitrate 320
 spotuify reload
+```
+
+## Daemon logs
+
+The daemon writes private (`0600` on Unix) rotated logs capped at 10 MiB per file and 7 files by default (`SPOTUIFY_LOG_MAX_SIZE_MB` and `SPOTUIFY_LOG_MAX_FILES`). Inspect or follow them across rotations:
+
+```bash
+spotuify logs path
+spotuify logs tail 200 --follow
 ```
 
 ## Failure rule

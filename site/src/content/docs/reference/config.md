@@ -203,12 +203,39 @@ SPOTUIFY_LASTFM_USER=your-lastfm-user \
 spotuify analytics import lastfm --from 2024-01-01 --format json
 ```
 
-For local development and tests:
+For an isolated sandbox without a Spotify account, run `spotuify demo`:
 
 ```bash
-# Run the whole stack against fake Spotify data; never touches live
-# Spotify auth. Honored by the CLI, daemon, and TUI uniformly.
+spotuify demo --no-tui
+spotuify demo status --format json
+spotuify demo exit
+spotuify demo reset
+```
+
+`spotuify demo` runs the fake provider on a separate `spotuify-demo` instance and clears inherited path and fixture overrides so it cannot touch your live daemon or databases. Set `SPOTUIFY_DEMO_MARKER_DIR` to move the active-demo marker file in automated tests.
+
+For direct fake-provider development and fault injection:
+
+```bash
+# Run against in-memory fake data without live Spotify auth.
 SPOTUIFY_FAKE_SPOTIFY=1 spotuify
+
+# Inject deterministic provider errors, rate limits, or delays.
+SPOTUIFY_FAKE_SPOTIFY=1 SPOTUIFY_FAKE_FAIL_OPERATION=playlist_items:1 spotuify
+SPOTUIFY_FAKE_SPOTIFY=1 SPOTUIFY_FAKE_RATE_LIMIT=search:5:1 spotuify
+SPOTUIFY_FAKE_SPOTIFY=1 SPOTUIFY_FAKE_DELAY_MS=transport.execute:250 spotuify
+```
+
+Each fault variable validates operation names (`all` or any provider/transport operation such as `search`, `playlists`, `playlist_items`, `recently_played`, `apply_mutation`, or `transport.execute`) and rejects unknown names at startup.
+
+## Log storage budget
+
+Daemon logs rotate by file size and archive count under a cross-process `.spotuify-log.lock` file. By default, `spotuify.log` caps at 10 MiB, keeps up to 7 files total, buffers each event atomically up to 64 KiB, and prunes older daily `spotuify.log.YYYY-MM-DD` files within the same file budget.
+
+```bash
+SPOTUIFY_LOG_MAX_SIZE_MB=20 SPOTUIFY_LOG_MAX_FILES=5 spotuify daemon restart
+spotuify logs path
+spotuify logs tail 100 --follow
 ```
 
 The old proactive scope-drift credential read no longer runs at daemon

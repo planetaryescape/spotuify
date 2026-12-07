@@ -35,6 +35,11 @@ apply, and this mode is not an automatic fix for a denied write.
 Paste any of these and it just runs.
 
 ```sh
+spotuify demo       # try the TUI and CLI in an isolated sandbox without an account
+spotuify demo exit  # stop the demo daemon and return to your normal profile
+```
+
+```sh
 spotuify play "imagine dragons"        # first match plays on the active device
 spotuify next                          # toggle · seek +15s · volume 70
 ```
@@ -102,7 +107,7 @@ TUI · CLI · MCP · menubar  ──socket──▶  daemon  ──▶  SQLite +
   terminal, synced lyrics, vim keys. Quitting it changes nothing about the
   music.
 - **`spotuify <command>`** — the contract: if the TUI can do it, the CLI can.
-  65 commands, output as table, `json`, `jsonl`, `csv`, or `ids`; fzf, jq, and
+  66 commands, output as table, `json`, `jsonl`, `csv`, or `ids`; fzf, jq, and
   xargs are part of the product.
 - **`spotuify mcp`** — tell your agent what you're in the mood for; it runs
   the same commands you do, previews the playlist, and `ops undo` is its

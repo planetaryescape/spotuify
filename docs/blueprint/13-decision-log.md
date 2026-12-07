@@ -1886,3 +1886,25 @@ track at its current position. macOS automatic default-output rerouting carries
 `AutomaticReconnectGuard` and never bumps the user mutation sequence. Embedded
 registration and reconnect also mark `audio_health.connected` true immediately
 instead of waiting for the 60-second health probe.
+
+### D-066: Release Please updates Cargo.lock directly and opens draft releases (2026-12-07)
+
+`release-please-config.json` now sets `"draft": true` and `"force-tag-creation": true`, and updates all 18 in-repo workspace package entries in `Cargo.lock` directly through a JSONPath `extra-files` selector that excludes vendored `sqlx-sqlite`. `.github/workflows/release-lockfile.yml` is deleted so release PRs stay in one commit without triggering duplicate CI runs.
+
+`scripts/publish_github_release.sh` uploads built archives into the draft, verifies every remote asset name and byte size, and flips the release from draft to Latest as its final step. `scripts/release_version_gate.sh` blocks tag builds when the tag disagrees with `Cargo.toml`. Homebrew tap updates run on `ubuntu-24.04`, while `macos-15` runs a separate `homebrew-verify` job that asserts the installed `spotuify --version` matches `GITHUB_REF_NAME`.
+
+### D-067: Daemon logs rotate by bounded byte and file caps with atomic event buffering (2026-12-07)
+
+`BoundedLogWriter` replaces unbounded daily log rotation with a cross-process `.spotuify-log.lock` file, a 10 MiB active-file cap (`SPOTUIFY_LOG_MAX_SIZE_MB`), and 7 retained files (`SPOTUIFY_LOG_MAX_FILES`), pruning older `spotuify.log.YYYY-MM-DD` files within the same file budget. `EventBufferingMakeWriter` buffers each tracing event up to 64 KiB before writing to the non-blocking sink so rotation cannot split a text or JSON event across files. Archive directory scans and `0600` permission checks run at startup and on rotation rather than on every log record. `spotuify logs tail --follow` tracks Unix `(dev, ino)` identity and drains the previous file handle across rotation.
+
+### D-068: Undo acquires a bounded sync write guard and preserves recovery safeguards in bulk runs (2026-12-07)
+
+`apply_reversal` acquires the provider's playlist or library sync lock with a 10-second timeout (`SYNC_WRITE_GUARD_TIMEOUT`) before mutating remote state. If a long sync holds the lane, `sync_write_guard` returns a retryable `IpcErrorKind::Timeout` `MutationRequestError` before any remote write runs, keeping the original operation reversible rather than hitting the 30-second recovery timeout that applies `DisableUndo`.
+
+Bulk `ops undo` returns an error whenever a reversal fails after earlier reversals succeeded, preserving completed and skipped counts plus the underlying error message and keeping typed recovery errors (`PartialMutationError`, `MalformedProviderReceiptError`, `PostWriteLifecycleError`, `RemoteArtifactRetainedError`) intact for `record_operation` finalization.
+
+### D-069: Supervised daemon restarts delegate to the service manager and demo mode strips inherited overrides (2026-12-07)
+
+When `systemd --user` or `launchd` owns the running daemon, `spotuify daemon restart` checks the supervisor's configured executable path (so post-upgrade symlink targets still match), runs kill-on-drop bounded discovery and restart commands, and detects restart completion across PID reuse instead of stopping and manually spawning a competing daemon.
+
+`spotuify demo` (`demo`, `demo status --format`, `demo exit`, `demo reset`) runs an isolated `spotuify-demo` instance backed by `FakeProvider`, strips inherited path, database, socket, PID, config, and HTTP-fixture environment overrides before connecting or deleting, and writes its active marker only after the demo daemon starts cleanly. `crates/spotuify-tui/src/bin/spotuify-tui.rs` provides a standalone TUI dev binary for faster UI iteration without linking daemon or librespot crates.
