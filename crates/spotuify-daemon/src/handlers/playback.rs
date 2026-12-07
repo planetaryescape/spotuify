@@ -546,7 +546,14 @@ pub(crate) async fn dispatch(
                         state_for.reconnect_player(&target_device.name).await?;
                         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     }
-                    let playback = state_for.snapshot_playback();
+                    let playback = if !state_for.is_we_are_active() {
+                        match transport.playback(RequestContext::PLAYBACK_CONTROL).await {
+                            Ok(live) if live.item.is_some() || live.is_playing => live,
+                            _ => state_for.snapshot_playback(),
+                        }
+                    } else {
+                        state_for.snapshot_playback()
+                    };
                     let play = playback.is_playing;
                     let prior_device_id = playback.device.as_ref().and_then(|d| d.id.clone());
                     let pre_state = spotuify_protocol::PreState::Transfer {
@@ -570,6 +577,13 @@ pub(crate) async fn dispatch(
                     let device_name = target_device.name.clone();
                     let device_id = target_device.id.clone();
                     let target_device_for_heal = target_device.clone();
+                    let to_own_device = state_for
+                        .own_device_id()
+                        .is_some_and(|own| device_id.as_deref() == Some(own.as_str()));
+                    let prior_we_are_active = state_for.is_we_are_active();
+                    if !to_own_device {
+                        state_for.set_we_are_active(false);
+                    }
                     tracing::info!(
                         operation_id = %op_id,
                         provider = %provider.id(),
@@ -590,10 +604,10 @@ pub(crate) async fn dispatch(
                     .await
                     {
                         Ok(result) => result,
-                        // A listed device can reject a transfer with a plain
-                        // 404 rather than Spotify's NoActiveDevice reason.
-                        // Keep the selected target in the recovery hint.
                         Err(err) if transfer_target_unavailable(&err) => {
+                            if !to_own_device {
+                                state_for.set_we_are_active(prior_we_are_active);
+                            }
                             let is_echo =
                                 device_id.as_deref().is_some_and(|id| id.contains("_amzn_"));
                             let hint = if is_echo {
@@ -610,33 +624,23 @@ pub(crate) async fn dispatch(
                             };
                             return Err(err.context(hint));
                         }
-                        Err(err) => return Err(err),
+                        Err(err) => {
+                            if !to_own_device {
+                                state_for.set_we_are_active(prior_we_are_active);
+                            }
+                            return Err(err);
+                        }
                     };
                     state_for.viz_coordinator().set_playing(play);
-                    // User-driven hand-off: mark whether this device remains the
-                    // intended target so a later session drop doesn't auto-
-                    // reconnect and steal playback from the device we just
-                    // transferred to.
-                    let to_own_device = state_for
-                        .own_device_id()
-                        .is_some_and(|own| device_id.as_deref() == Some(own.as_str()));
                     state_for.set_we_are_active(to_own_device);
-                    // Heal silent transfers. When the source was our embedded
-                    // librespot playing a contextless single track (loaded via
-                    // `from_tracks`), the Spotify transfer state has no
-                    // resolvable context — the target accepts the transfer but
-                    // plays nothing, and Spotify reports no active device.
-                    // Detect that the target did not become active and
-                    // re-assert the current track on it so audio actually
-                    // starts. Real context playback (playlist/album) already
-                    // activates the target, so this leaves it untouched.
                     let mut healed_snapshot: Option<spotuify_core::Playback> = None;
-                    if play && !to_own_device {
-                        let target_active = result.playback.as_ref().is_some_and(|p| {
-                            p.device.as_ref().and_then(|d| d.id.as_deref())
-                                == device_id.as_deref()
+                    if play {
+                        let target_playing = result.playback.as_ref().is_some_and(|p| {
+                            p.device.as_ref().and_then(|d| d.id.as_deref()) == device_id.as_deref()
+                                && p.is_playing
+                                && p.item.is_some()
                         });
-                        if !target_active {
+                        if !target_playing {
                             if let (Some(target_id), Some(uri)) = (
                                 device_id.as_deref(),
                                 playback.item.as_ref().map(|item| item.uri.clone()),

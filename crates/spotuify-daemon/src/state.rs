@@ -3213,6 +3213,12 @@ impl DaemonState {
     }
 
     /// Whether the user currently intends this device to be the playback target.
+    #[cfg(test)]
+    pub(crate) fn seed_playback_for_test(&self, playback: spotuify_core::Playback) {
+        self.playback_clock
+            .apply_command_result(&playback, spotuify_core::now_ms());
+    }
+
     pub(crate) fn is_we_are_active(&self) -> bool {
         self.we_are_active.load(Ordering::Acquire)
     }
@@ -3405,6 +3411,55 @@ impl DaemonState {
             self.viz_coordinator.set_sink_available(true).await;
         }
         Ok(device_id)
+    }
+
+    pub(crate) async fn reroute_audio_output(&self, name: &str) -> Result<Option<DeviceId>> {
+        let _ = self.providers().await?;
+        let provider = self.require_embedded_player_provider()?;
+        let guard = AutomaticReconnectGuard::new(
+            self.mutation_seq.clone(),
+            self.we_are_active.clone(),
+            self.playback_clock.clone(),
+        );
+        if !guard.still_wanted(name) {
+            return Ok(None);
+        }
+        let resume = resume_target_after_drop(
+            &self.playback_clock.snapshot(),
+            self.own_device_id().as_deref(),
+            Some(name),
+        );
+        let (resp, rx) = oneshot::channel();
+        self.player_tx
+            .send(PlayerCommand::Reconnect {
+                name: name.to_string(),
+                resume,
+                recovery: Some(guard),
+                resp,
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("player actor stopped: {err}"))?;
+        let result = rx
+            .await
+            .map_err(|err| anyhow::anyhow!("player actor stopped: {err}"))?;
+        let device_id = match result {
+            Ok(device_id) => device_id,
+            Err(PlayerError::Playback(message)) if message == AUTOMATIC_RECONNECT_SUPERSEDED => {
+                tracing::debug!(
+                    device = %name,
+                    "audio-follow reconnect superseded by newer playback intent"
+                );
+                return Ok(None);
+            }
+            Err(error @ PlayerError::Auth(_)) => return Err(anyhow::Error::new(error)),
+            Err(error) => return Err(player_request_error(error, provider)),
+        };
+        self.mark_player_connected();
+        if self.audio_counter.read().is_some() {
+            self.viz_coordinator.set_legacy_backend_label("embedded");
+            self.viz_coordinator.set_sink_available(true).await;
+        }
+        Ok(Some(device_id))
     }
 
     /// Update the player backend's local audio output selection. Takes
@@ -4724,7 +4779,7 @@ mod mutation_lane_tests {
 /// daemon can predict the device_id librespot publishes without
 /// taking a dep on the (feature-gated) embedded backend module.
 /// Three lines duplicated; cheaper than the dep-graph plumbing.
-fn derive_device_id_for_name(name: &str) -> String {
+pub(crate) fn derive_device_id_for_name(name: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(name.as_bytes());
     let mut out = String::with_capacity(40);
@@ -4962,6 +5017,7 @@ fn spawn_player_actor(
                                 continue;
                             }
                             if superseded() {
+                                let _ = player.shutdown().await;
                                 let _ = resp.send(Err(PlayerError::Playback(AUTOMATIC_RECONNECT_SUPERSEDED.to_string())));
                                 continue;
                             }
@@ -10180,6 +10236,42 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         assert!(health.connected);
         assert_eq!(health.consecutive_failures, 0);
         assert!(!health.gave_up);
+        shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn reroute_audio_output_aborts_when_inactive_or_superseded() {
+        use spotuify_player::backends::mock::RecordedCall;
+
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let (state, calls) = disconnected_player_for_health_probe(None).await;
+        state.set_we_are_active(false);
+        let seq_before = state.mutation_seq.load(Ordering::Acquire);
+
+        let result = state
+            .reroute_audio_output("spotuify-test")
+            .await
+            .expect("inactive reroute succeeds as no-op");
+        assert!(result.is_none());
+        assert_eq!(state.mutation_seq.load(Ordering::Acquire), seq_before);
+        assert!(calls.snapshot().is_empty());
+
+        state.set_we_are_active(true);
+        let reroute_state = state.clone();
+        let handle =
+            tokio::spawn(async move { reroute_state.reroute_audio_output("spotuify-test").await });
+        state.set_we_are_active(false);
+        state.bump_mutation_seq();
+        let superseded = handle
+            .await
+            .expect("join reroute task")
+            .expect("superseded reroute returns Ok(None)");
+        assert!(superseded.is_none());
+        assert!(!calls
+            .snapshot()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::PlayUri { .. })));
         shutdown_state(Arc::try_unwrap(state).ok().unwrap()).await;
     }
 

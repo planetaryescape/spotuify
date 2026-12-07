@@ -11923,6 +11923,122 @@ mod provider_acceptance_tests {
         inner: FakeProvider,
     }
 
+    struct SilentTransferProvider {
+        inner: FakeProvider,
+        devices: Vec<spotuify_core::Device>,
+        live_playback: spotuify_core::Playback,
+        state_slot: parking_lot::Mutex<Option<std::sync::Weak<DaemonState>>>,
+        we_are_active_during_transfer: parking_lot::Mutex<Vec<bool>>,
+        play_commands: parking_lot::Mutex<Vec<(String, String, u64)>>,
+    }
+
+    #[async_trait]
+    impl MusicProvider for SilentTransferProvider {
+        fn id(&self) -> &ProviderId {
+            MusicProvider::id(&self.inner)
+        }
+
+        fn uri_scheme(&self) -> &UriScheme {
+            MusicProvider::uri_scheme(&self.inner)
+        }
+
+        fn display_name(&self) -> &str {
+            "Silent transfer"
+        }
+
+        fn capabilities(&self) -> ProviderCaps {
+            self.inner.capabilities()
+        }
+    }
+
+    #[async_trait]
+    impl spotuify_core::RemoteTransport for SilentTransferProvider {
+        fn provider_id(&self) -> &ProviderId {
+            MusicProvider::id(&self.inner)
+        }
+
+        fn uri_scheme(&self) -> &UriScheme {
+            MusicProvider::uri_scheme(&self.inner)
+        }
+
+        async fn devices(
+            &self,
+            _context: RequestContext,
+        ) -> ProviderResult<Vec<spotuify_core::Device>> {
+            Ok(self.devices.clone())
+        }
+
+        async fn playback(
+            &self,
+            _context: RequestContext,
+        ) -> ProviderResult<spotuify_core::Playback> {
+            Ok(self.live_playback.clone())
+        }
+
+        async fn execute(
+            &self,
+            _context: RequestContext,
+            command: spotuify_core::TransportCommand,
+        ) -> ProviderResult<spotuify_core::TransportOutcome> {
+            match command {
+                spotuify_core::TransportCommand::Transfer { device_id, .. } => {
+                    if let Some(state) = self
+                        .state_slot
+                        .lock()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade)
+                    {
+                        self.we_are_active_during_transfer
+                            .lock()
+                            .push(state.is_we_are_active());
+                    }
+                    let target = self
+                        .devices
+                        .iter()
+                        .find(|d| d.id.as_deref() == Some(device_id.as_str()))
+                        .cloned();
+                    Ok(spotuify_core::TransportOutcome {
+                        playback: Some(spotuify_core::Playback {
+                            item: None,
+                            device: target,
+                            is_playing: false,
+                            progress_ms: 0,
+                            shuffle: false,
+                            repeat: spotuify_core::RepeatMode::Off,
+                            sampled_at_ms: Some(spotuify_core::now_ms()),
+                            provider_timestamp_ms: None,
+                            source: Some(spotuify_core::PlaybackStateSource::RemotePoll),
+                            playback_speed: None,
+                        }),
+                        queue: None,
+                        devices: None,
+                    })
+                }
+                spotuify_core::TransportCommand::Play(req) => {
+                    let dev = match req.device {
+                        spotuify_core::TransportDevice::Id(id) => id,
+                        spotuify_core::TransportDevice::Active => String::new(),
+                    };
+                    self.play_commands.lock().push((
+                        dev,
+                        req.start_uri.to_string(),
+                        req.position_ms,
+                    ));
+                    Ok(spotuify_core::TransportOutcome {
+                        playback: None,
+                        queue: None,
+                        devices: None,
+                    })
+                }
+                _ => Ok(spotuify_core::TransportOutcome {
+                    playback: None,
+                    queue: None,
+                    devices: None,
+                }),
+            }
+        }
+    }
+
     struct FailingTransferProvider {
         inner: FakeProvider,
         restricted: bool,
@@ -12764,6 +12880,151 @@ redirect_uri = "http://127.0.0.1:8888/callback"
         );
         assert!(detail.contains("PUT /me/player: Not found."));
         assert_eq!(provider.transfer_calls.load(Ordering::SeqCst), 1);
+        state.shutdown_search().await;
+        state.shutdown_player().await;
+    }
+
+    #[tokio::test]
+    async fn transfer_clears_we_are_active_before_handoff_and_heals_silent_own_device_transfer() {
+        let _guard = crate::ENV_LOCK.lock().await;
+        let _env = TestEnv::new();
+        let own_name = "spotuify-hume";
+        let own_id = crate::state::derive_device_id_for_name(own_name);
+        let peer_id = "peer-device-id".to_string();
+        let track = spotuify_core::MediaItem {
+            id: Some("never-too-much".to_string()),
+            uri: "fake:track:never-too-much".to_string(),
+            name: "Never Too Much".to_string(),
+            subtitle: "Luther Vandross".to_string(),
+            context: "Never Too Much".to_string(),
+            duration_ms: 230_000,
+            image_url: None,
+            kind: spotuify_core::MediaKind::Track,
+            source: None,
+            freshness: None,
+            explicit: None,
+            is_playable: Some(true),
+            album: Some("Never Too Much".to_string()),
+            added_at_ms: None,
+            release_date: None,
+            resume_position_ms: None,
+            fully_played: None,
+            album_group: None,
+            in_library: None,
+            album_uri: None,
+            artists: Vec::new(),
+            genre: None,
+        };
+        let peer_device = spotuify_core::Device {
+            id: Some(peer_id.clone()),
+            name: "spotuify-dev".to_string(),
+            kind: "Speaker".to_string(),
+            is_active: true,
+            is_restricted: false,
+            volume_percent: Some(50),
+            supports_volume: true,
+        };
+        let own_device = spotuify_core::Device {
+            id: Some(own_id.clone()),
+            name: own_name.to_string(),
+            kind: "Speaker".to_string(),
+            is_active: false,
+            is_restricted: false,
+            volume_percent: Some(50),
+            supports_volume: true,
+        };
+        let live_playback = spotuify_core::Playback {
+            item: Some(track),
+            device: Some(peer_device.clone()),
+            is_playing: true,
+            progress_ms: 42_000,
+            shuffle: false,
+            repeat: spotuify_core::RepeatMode::Off,
+            sampled_at_ms: Some(spotuify_core::now_ms()),
+            provider_timestamp_ms: None,
+            source: Some(spotuify_core::PlaybackStateSource::RemotePoll),
+            playback_speed: None,
+        };
+        let provider = Arc::new(SilentTransferProvider {
+            inner: FakeProvider::new(),
+            devices: vec![peer_device.clone(), own_device.clone()],
+            live_playback: live_playback.clone(),
+            state_slot: parking_lot::Mutex::new(None),
+            we_are_active_during_transfer: parking_lot::Mutex::new(Vec::new()),
+            play_commands: parking_lot::Mutex::new(Vec::new()),
+        });
+        let (backend, events) =
+            spotuify_player::backends::mock::MockPlayerBackend::new_for_provider(
+                provider.id().clone(),
+                provider.uri_scheme().clone(),
+            );
+        let runtime = ProviderRuntime::with_player(
+            provider.clone(),
+            None,
+            crate::provider_registry::ProviderPlayer::new(Box::new(backend), events),
+            crate::provider_registry::TransportRecovery::EmbeddedPlayer,
+        )
+        .unwrap();
+        let registry = ProviderRegistry::new(provider.id().clone(), [runtime]).unwrap();
+        let state = Arc::new(DaemonState::new_with_ram_index(registry).await.unwrap());
+        *provider.state_slot.lock() = Some(Arc::downgrade(&state));
+        state.providers().await.unwrap();
+        state.reconnect_player(own_name).await.unwrap();
+        state.set_we_are_active(true);
+        state.seed_playback_for_test(spotuify_core::Playback {
+            device: Some(own_device.clone()),
+            ..live_playback.clone()
+        });
+
+        let to_peer = dispatch(
+            state.clone(),
+            Request::DeviceTransfer {
+                device: "spotuify-dev".to_string(),
+            },
+            Some(OperationSource::Cli),
+        )
+        .await
+        .unwrap();
+        let to_peer_id = pending_receipt(&to_peer);
+        let to_peer_status = wait_for_receipt(&state, to_peer_id).await;
+        let to_peer_receipt = state.store().get_receipt(to_peer_id).await.unwrap();
+        assert_eq!(
+            to_peer_status,
+            ReceiptStatus::Confirmed,
+            "to_peer failed: {} ({:?})",
+            to_peer_receipt.message,
+            to_peer_receipt.error
+        );
+        assert_eq!(*provider.we_are_active_during_transfer.lock(), vec![false]);
+        assert!(!state.is_we_are_active());
+
+        let to_own = dispatch(
+            state.clone(),
+            Request::DeviceTransfer {
+                device: own_name.to_string(),
+            },
+            Some(OperationSource::Cli),
+        )
+        .await
+        .unwrap();
+        let to_own_id = pending_receipt(&to_own);
+        let to_own_status = wait_for_receipt(&state, to_own_id).await;
+        let to_own_receipt = state.store().get_receipt(to_own_id).await.unwrap();
+        assert_eq!(
+            to_own_status,
+            ReceiptStatus::Confirmed,
+            "to_own failed: {} ({:?})",
+            to_own_receipt.message,
+            to_own_receipt.error
+        );
+        assert!(state.is_we_are_active());
+        let plays = provider.play_commands.lock().clone();
+        assert!(
+            plays.iter().any(|(dev, uri, pos)| {
+                dev == &own_id && uri == "fake:track:never-too-much" && *pos == 42_000
+            }),
+            "expected silent own-device transfer heal Play command, got {plays:?}"
+        );
         state.shutdown_search().await;
         state.shutdown_player().await;
     }

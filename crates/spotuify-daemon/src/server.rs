@@ -1536,7 +1536,7 @@ fn spawn_audio_follow_loop(state: Arc<DaemonState>) -> JoinHandle<()> {
                                 "system default output changed; re-routing embedded player"
                             );
                             let name = state.configured_device_name();
-                            if let Err(err) = state.reconnect_player(&name).await {
+                            if let Err(err) = state.reroute_audio_output(&name).await {
                                 tracing::warn!(error = %err, "audio-follow reconnect failed");
                             }
                         }
