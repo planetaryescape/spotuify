@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.126](https://github.com/planetaryescape/spotuify/compare/v0.1.125...v0.1.126) (2026-12-07)
+
+- Run `spotuify demo` to try the player and CLI in an isolated `spotuify-demo` profile backed by local sample data, without touching your Spotify account or live daemon. Manage the sandbox with `spotuify demo status`, `spotuify demo exit`, and `spotuify demo reset`.
+- Daemon logs now rotate by size and file count (10 MiB per file and 7 files by default, tuned with `SPOTUIFY_LOG_MAX_SIZE_MB` and `SPOTUIFY_LOG_MAX_FILES`) and prune older daily logs automatically. `spotuify logs tail --follow` follows the active log across rotation without dropping lines.
+- `spotuify ops undo` now serializes playlist and library reversals against active syncs, returns a retryable timeout if a sync holds the lane, and keeps recovery guards intact when a bulk undo stops partway through.
+- `spotuify daemon restart` now restarts daemons managed by `systemd --user` or `launchd` through the service manager instead of spawning a second process.
+- Contributors can inject fake-provider failures, rate limits, and delays with `SPOTUIFY_FAKE_FAIL_OPERATION`, `SPOTUIFY_FAKE_RATE_LIMIT`, and `SPOTUIFY_FAKE_DELAY_MS`, and iterate on the terminal UI faster with the standalone `spotuify-tui` dev binary.
+
 ## [0.1.125](https://github.com/planetaryescape/spotuify/compare/v0.1.124...v0.1.125) (2026-12-07)
 
 - Open two terminal players and the visualizer keeps its full frame rate while either window has focus. Closing a window releases its focus vote.
