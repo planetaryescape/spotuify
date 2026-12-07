@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
+
+
+### Bug Fixes
+
+* **daemon:** guard audio-follow reroute and heal silent own-device transfers ([14c4105](https://github.com/planetaryescape/spotuify/commit/14c4105715b7fe59584e28aea71441069857340c))
+
 ## [0.1.123](https://github.com/planetaryescape/spotuify/compare/v0.1.122...v0.1.123) (2026-12-07)
 
 - `spotuify doctor` and daemon status now report the embedded player as connected right after startup registration or reconnect, instead of waiting up to 60 seconds for the next background health probe.
