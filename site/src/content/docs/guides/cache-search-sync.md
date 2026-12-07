@@ -54,6 +54,15 @@ spotuify reindex --format json
 
 Use this when SQLite has data but local search looks empty or stale.
 
+On startup, the daemon binds its IPC socket before rebuilding a missing or
+out-of-sync Tantivy index in the background, so commands connect right away
+while the index catches up. Large maintenance commands (`reindex`, `sync`, and
+`analytics rebuild`) allow up to a 600-second IPC timeout.
+
+Reading large libraries through `spotuify library tracks --limit` automatically
+pages across 2,000-item IPC chunks so requests stay inside the 16 MiB frame
+limit.
+
 ## Repair cache
 
 ```bash

@@ -76,7 +76,7 @@ spotuify ops undo --dry-run
 ```
 
 ```sh
-spotuify mcp    # 54 MCP tools for agents, backed by the daemon playing the audio
+spotuify mcp    # 55 MCP tools for agents, backed by the daemon playing the audio
 ```
 
 More recipes: [Terminal Control](https://spotuify.app/guides/terminal-control/) ·
@@ -135,9 +135,14 @@ the queue view doesn't pretend those exist. Playback control needs Premium.
 ## Security
 
 Auth tokens live in private files under the app config directory (`0600` on
-Unix, guarded by a lock file; the auth directory is `0700`). `spotuify logout`
-removes them. Secrets never print without `--reveal-secret`. Prefer
-`SPOTUIFY_CLIENT_SECRET` if you don't want a client secret on disk.
+Unix, guarded by a lock file; the auth directory is `0700`). Logs, PID files,
+lock files, rate-limit state, and `bug-report` bundles also use mode `0600` on
+Unix, and `bug-report` refuses to overwrite an existing file. On Windows, the
+named pipe applies a restricted current-user DACL and clients verify the
+daemon's owner SID. `spotuify logout` removes stored tokens, secrets never
+print without `--reveal-secret`, and the macOS in-app updater verifies an Apple
+Developer ID signature before replacing `/Applications/Spotuify.app`. Prefer
+`SPOTUIFY_CLIENT_SECRET` if you do not want a client secret on disk.
 
 ## Development
 

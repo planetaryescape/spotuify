@@ -91,7 +91,7 @@ Install the user-level daemon service only when you want `spotuify` to start at 
 spotuify daemon install-service
 ```
 
-Windows x64 is shipped as a release artifact and covered by CI check/test/build plus fake-provider smoke. Real login, playback, and Task Scheduler install are still beta until verified on a real Windows machine. Headless daemon media keys are also limited on Windows because SMTC needs a foreground window handle; keep the TUI open when you need global media-key handling.
+Windows x64 ships as a release archive and runs CI check, test, build, and fake-provider smoke. Real login, playback, and Task Scheduler install remain beta until verified on a Windows machine. Global media keys (SMTC) work headlessly because the daemon spawns a hidden message-only window; set `SPOTUIFY_NO_MEDIA_CONTROLS=1` to disable it.
 
 Source install on Windows:
 
@@ -114,12 +114,10 @@ Choose a release whose Assets list includes a DMG and its checksum on the
 CLI release can have no app asset, so a `latest/download/Spotuify.dmg` URL can
 return 404.
 
-For example, `v0.1.109` publishes these app assets. This is an older app release;
-its availability does not establish that your backend has the corrections in
-CLI `0.1.112`. Replace the version with the app release you selected:
+For example, `v0.1.125` publishes a signed, Apple-notarized, stapled universal DMG (`arm64` and `x86_64`) with the matching `0.1.125` CLI bundled inside. Replace the version with the app release you selected:
 
 ```bash
-VERSION="0.1.109"
+VERSION="0.1.125"
 DMG="Spotuify-${VERSION}.dmg"
 BASE="https://github.com/planetaryescape/spotuify/releases/download/v${VERSION}"
 curl -fsSLO "$BASE/$DMG"
@@ -127,15 +125,9 @@ curl -fsSLO "$BASE/$DMG.sha256"
 printf '%s  %s\n' "$(awk 'NR == 1 { print $1 }' "$DMG.sha256")" "$DMG" | shasum -a 256 -c -
 ```
 
-The checksum command accepts the published digest-only file as well as a checksum
-line that includes a filename. Expect `Spotuify-0.1.109.dmg: OK` for that example.
-After verification, open the DMG and drag `Spotuify.app` to `Applications`.
+The checksum command accepts a digest-only file as well as a checksum line that includes a filename. Expect `Spotuify-0.1.125.dmg: OK` for that example. After verification, open the DMG and drag `Spotuify.app` to `Applications`.
 
-The app bundles a backend, so compare its release with the installed CLI before
-expecting the same fixes. The build script signs with a Developer ID when a
-signing identity is available and notarizes only when `SPOTUIFY_NOTARY_PROFILE`
-is set. If the published DMG is unsigned or not notarized, macOS may require
-first-launch approval.
+The app bundles a backend, so compare its release with the installed CLI before expecting the same fixes. The build script signs with a Developer ID when a signing identity is available and notarizes when `SPOTUIFY_NOTARY_PROFILE` is set. If a release DMG is unsigned or not notarized, macOS may require first-launch approval.
 
 ## Staying up to date
 
@@ -145,8 +137,12 @@ tells you how to upgrade for the way you installed:
 - **CLI:** `spotuify update` prints the current and latest versions plus the exact
   upgrade command (`--force` re-checks now, `--format json` for scripts).
 - **macOS app:** an update banner with an `Update Now` button, offered after the
-  app verifies that the versioned DMG is reachable. A CLI-only release does not
-  produce an app update offer. Toggle automatic checks under Settings.
+  app confirms the versioned DMG is reachable. Before replacing
+  `/Applications/Spotuify.app`, the updater verifies the DMG checksum and checks
+  the staged app's Apple Developer ID signature (`com.bhekanik.spotuify`, team
+  `WAVMJLFY95`, across all architectures and nested binaries). A CLI-only
+  release does not produce an app update offer. Toggle automatic checks under
+  Settings.
 - **TUI:** an upgrade banner with the upgrade command.
 
 The check only contacts the public GitHub releases API and sends no identifying

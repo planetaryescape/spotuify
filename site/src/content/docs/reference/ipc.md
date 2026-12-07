@@ -11,7 +11,7 @@ The daemon protocol is length-delimited JSON over local IPC. Unix builds use Uni
 | --- | --- | --- |
 | macOS | Unix-domain socket | Resolved under the app support/runtime path for the active instance. |
 | Linux | Unix-domain socket | Prefers `$XDG_RUNTIME_DIR`, then `/run/user/$uid`, then a private `/tmp/spotuify-$uid` fallback. |
-| Windows | Named pipe | Uses a `\\.\pipe\...` path and keeps the next pipe instance ready before handing the accepted stream to a task. |
+| Windows | Named pipe | Uses a `\\.\pipe\...` path with a restricted current-user DACL, verifies the daemon owner SID on the client side, and keeps the next pipe instance ready before handing the accepted stream to a task. |
 
 The transport is intentionally below the protocol. A Windows client still sends the same JSON request envelope as a macOS or Linux client.
 

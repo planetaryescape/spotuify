@@ -302,7 +302,7 @@ spotuify logs tail 200
 spotuify bug-report --log-lines 500
 ```
 
-The bundle is local. Inspect it before sharing.
+The bundle is local, written with mode `0600` on Unix, and refuses to overwrite an existing output path. Inspect it before sharing.
 
 ## See Also
 

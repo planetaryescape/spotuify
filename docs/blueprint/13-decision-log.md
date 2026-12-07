@@ -1871,3 +1871,18 @@ checks the staged `Spotuify.app` with `SecStaticCodeCheckValidity` using
 Apple Developer ID certificate chain, bundle identifier `com.bhekanik.spotuify`,
 and team identifier `WAVMJLFY95`. Unsigned, ad-hoc signed, foreign-signed, and
 tampered bundles fail verification before the bundle swap runs.
+
+### D-065: Transfer revokes local ownership before the API call and guards macOS audio reroutes (2026-12-07)
+
+Moving playback from the embedded player to another Spotify Connect device
+previously left `we_are_active` true during the transfer round-trip. On macOS,
+an audio-output change in that window ran an unguarded `reconnect_player`,
+bumped the command mutation sequence, and reclaimed playback back onto the Mac.
+
+`transfer` now clears `we_are_active` before the remote handoff and restores it
+if the transfer fails, refreshes foreign playback when moving off a foreign
+device, and heals silent contextless single-track transfers by restarting the
+track at its current position. macOS automatic default-output rerouting carries
+`AutomaticReconnectGuard` and never bumps the user mutation sequence. Embedded
+registration and reconnect also mark `audio_health.connected` true immediately
+instead of waiting for the 60-second health probe.

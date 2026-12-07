@@ -34,12 +34,14 @@ spotuify mcp                          # JSON-RPC 2.0 over stdio (default transpo
 spotuify mcp --http 127.0.0.1:8765    # loopback Streamable HTTP
 ```
 
-The HTTP transport binds to loopback only and requires a token:
+The HTTP transport binds only to loopback (`127.0.0.1` or `[::1]`), requires a non-blank `SPOTUIFY_MCP_TOKEN` checked in constant time, and rejects non-loopback `Host` or `Origin` headers:
 
 ```bash
 export SPOTUIFY_MCP_TOKEN="$(openssl rand -hex 32)"
 spotuify mcp --http 127.0.0.1:8765
 ```
+
+JSON-RPC notifications (messages without `id`) produce no stdout line over stdio and return HTTP `202` with an empty body over HTTP.
 
 ## Connect your agent
 
@@ -65,25 +67,29 @@ For an HTTP-based client, start `spotuify mcp --http 127.0.0.1:8765` yourself an
 
 ## MCP tools
 
-Tools mirror the CLI (42 in total). Reads and transport are safe by default; persistent changes are preview-first and need confirmation in the tool args.
+Tools mirror the CLI (55 in total, filtered by the active provider's capabilities when connected to a daemon). `tools/list` publishes `readOnlyHint`, `destructiveHint`, and `idempotentHint` metadata from the catalogue. Reads and transport run directly; persistent changes preview first and need confirmation in the tool arguments.
 
 | Tool | Kind | Notes |
 | --- | --- | --- |
 | `search` | read | local or remote search |
 | `now_playing` | read | current playback |
 | `devices_list` / `queue_show` / `playlists_list` / `playlist_tracks` / `library_list` | read | current state |
+| `playlist_plan` / `playlist_resolve_tracks` | read | plan a playlist and resolve candidates to URIs |
+| `lyrics` / `related_artists` / `artist_top_tracks` | discovery | synced lyrics, related artists, and popular tracks |
 | `analytics_top` / `analytics_habits` / `analytics_search` / `analytics_rediscovery` | analytics | local listening data |
 | `analytics_import_status` / `analytics_import_unresolved` | analytics | inspect historical import runs |
 | `analytics_import_lastfm` | destructive | dry-run unless `apply: true` |
 | `analytics_import_undo` | destructive | dry-run unless `yes: true` or `force: true` |
 | `play` / `play_uri` / `pause` / `resume` / `next` / `previous` / `seek` / `volume` / `shuffle` / `repeat` | transport | playback control |
-| `queue_add` / `transfer_device` / `radio_start` | transport | queue, device, Mercury radio |
-| `playlist_plan` / `playlist_resolve_tracks` | read | plan a playlist, resolve to URIs |
-| `lyrics` / `related_artists` | discovery | synced lyrics; Mercury-backed related artists |
+| `playback_speed_get` / `playback_speed_set` | transport | read or set embedded playback speed |
+| `eq_get` / `eq_set` | transport | read or set embedded equalizer preset and bands |
+| `bookmarks_list` / `bookmark_add` / `bookmark_play` / `bookmark_delete` | bookmarks | save, jump to, and delete track timestamp bookmarks |
+| `viz_style_get` / `viz_style_set` / `themes_list` / `theme_set` | preferences | read or switch visualizer style and TUI colour theme |
+| `queue_add` / `transfer_device` / `radio_start` | transport | queue, device transfer, and Mercury radio |
 | `playlist_create` / `playlist_add` / `playlist_remove` / `playlist_unfollow` / `playlist_set_image` | destructive | preview unless confirmed |
 | `playlist_remove_occurrences` | destructive | exact zero-based positions; validates only unless confirmed |
-| `library_save` / `library_unsave` | destructive | like/unlike |
-| `ops_log` / `undo_last` | ops | inspect the op log; reversal safety net |
+| `library_save` / `library_unsave` | destructive | like or unlike items |
+| `ops_log` / `undo_last` | ops | inspect the op log and reverse supported writes |
 
 ## MCP resources
 

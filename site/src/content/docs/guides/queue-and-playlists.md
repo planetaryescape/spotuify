@@ -147,15 +147,19 @@ spotuify playlist add "Quiet Storm" spotify:track:4uLU6hMCjMI75M1A2tKUQC --dry-r
 In the TUI, press `a` or `A` on a selected item. A playlist picker opens; use
 `Space` to select one or more playlists, then `Enter` to add.
 
-```bash
-spotuify playlist add "Quiet Storm" spotify:track:4uLU6hMCjMI75M1A2tKUQC --dry-run
-```
-
 Commit only after the preview:
 
 ```bash
 spotuify playlist add "Quiet Storm" spotify:track:4uLU6hMCjMI75M1A2tKUQC --yes
 ```
+
+`spotuify ops undo` on `playlist add` uses the confirmed post-add playlist
+version and exact added positions so it removes only the added copies and keeps
+earlier duplicates. Pass `--force` to skip the version precondition while
+keeping the saved positions.
+
+If two playlists share a name, playlist commands fail and list every matching
+URI instead of picking the first match. Pass the URI to disambiguate.
 
 ## Remove exact rows
 
@@ -177,6 +181,20 @@ The daemon checks those rows against a fresh full-playlist read before the
 write. In the TUI, open the playlist, mark rows with `m`, then press `Delete`.
 The confirmation freezes the marked rows; the daemon owns the resulting state
 and position-aware undo when the provider supplies playlist version tokens.
+
+## Unfollow a playlist
+
+Preview the resolved playlist and cached track count first:
+
+```bash
+spotuify playlist unfollow "Quiet Storm" --dry-run
+spotuify playlist unfollow "Quiet Storm" --yes
+```
+
+`playlist unfollow` waits for the provider's terminal result and returns a
+non-zero exit code on failure. Once confirmed, the daemon removes the playlist,
+its cached items, and its search document before emitting `PlaylistsChanged`.
+Undoing `playlist create` with `spotuify ops undo` runs the same local cleanup.
 
 ## Agent playlist workflow
 

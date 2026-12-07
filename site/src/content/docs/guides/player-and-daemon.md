@@ -27,7 +27,7 @@ spotuify audio-output default                   # follow the system default agai
 
 What you get: the choice persisted as `player.audio_output_device`, the player's sink rebound in-process (no daemon restart), and the interrupted track resumed where it left off. In the TUI, press `O` for the same picker.
 
-This is the *local* output (which speaker on this Mac), not the Connect target. To play on another Connect device (a phone, an Echo), use `spotuify transfer` instead.
+This is the *local* output (which speaker on this Mac), not the Connect target. To play on another Connect device (a phone, an Echo), use `spotuify transfer` instead. On macOS, automatic default-output following carries a transfer guard, so a system audio change during `spotuify transfer` does not reclaim playback from the target device.
 
 ## Daemon lifecycle
 
@@ -113,11 +113,20 @@ spotuify play "imagine dragons"
 Use this after sleep/wake, VPN changes, or a Spotify session that stopped responding.
 
 The daemon has two checks. A session health loop runs every 60 seconds and
-reconnects a dead session that emitted no disconnect event. A separate audio
-watchdog samples the local PCM counter every 2 seconds. If playback belongs to
-this device and the counter stays flat for 6 seconds, it marks playback stalled
-and tries one shared, backoff-controlled reconnect. Neither check takes playback
-back from a phone or another active Connect device.
+reconnects a dead session that emitted no disconnect event. When the embedded
+session drops while idle, the daemon repairs it passively with bounded backoff
+from 5 seconds to 30 seconds and stops after five failures or on credential
+rejection; passive repair clears saved native state so it never claims playback
+from another device. Once registration or reconnect succeeds, `audio_health.connected`
+updates immediately without waiting for the next health probe.
+
+A separate audio watchdog samples the local PCM counter every 2 seconds. If
+playback belongs to this device and the counter stays flat for 6 seconds, it
+marks playback stalled and tries one shared, backoff-controlled reconnect.
+Neither check takes playback back from a phone or another active Connect
+device. When a `spotuify transfer` lands on a single track without a playback
+context and Spotify leaves playback silent, the daemon heals playback by
+restarting the track at its current position.
 
 Native audio cleanup is fail-closed. If the old player does not finish teardown
 within 2 seconds, the reconnect stops before it creates another sink. Further

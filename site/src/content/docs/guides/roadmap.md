@@ -27,8 +27,7 @@ scripts/cargo-test -p spotuify-cli --tests
 | 7 | Workspace split | real crate boundaries |
 | 8 | MCP server | tools/list, tool routing, live resources |
 | 9 | Embedded librespot | one auth flow, local playback backend |
-| 10 | Analytics | derived listens, top-N, habits, live hook recipes |
-| 10 | Analytics | derived listens, top-N, habits, Last.fm import |
+| 10 | Analytics | derived listens, top-N, habits, live hook recipes, Last.fm import |
 | 11 | Cross-platform | launchd, systemd user, Task Scheduler |
 | 12 | Operation log and undo | recorded mutations with reversal plans |
 | 13 | Spec compliance and QoL | reload, reconnect, overrides, bug reports |
@@ -50,13 +49,12 @@ events, Mercury-backed related-artists + radio (`spotuify artist related`,
 playlist-level top-k, TUI delete-playlist/bulk-unsave, MCP live resource
 push (stdio), and a terminal/cover-art section in `doctor`.
 
-Deliberately not done (see `docs/blueprint/13-decision-log.md` D019–D023):
-removed the never-functional `analytics export/import` stubs; deferred the
-`dispatch` god-function split and the `spotuify-launcher` crate extraction
-(pure-layering refactors); Windows SMTC and CLI notarization (need a Windows
-machine / Apple CI credentials). Row thumbnails, manual lyrics-provider
-selection, native PipeWire capture, AUR/Scoop, and MCP-over-HTTP push remain
-explicit won't-dos.
+Deliberately not done (see `docs/blueprint/13-decision-log.md`): row
+thumbnails, manual lyrics-provider selection, native PipeWire capture,
+AUR/Scoop packages, and MCP-over-HTTP push remain explicit won't-dos. Earlier
+deferred items from the 2026-06 audit have since shipped: `analytics export`,
+Last.fm history import, the `spotuify-launcher` crate split, headless Windows
+SMTC, and a signed, Apple-notarized macOS DMG.
 
 ## Do not skip the CLI
 
