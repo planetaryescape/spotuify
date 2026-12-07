@@ -3413,6 +3413,7 @@ impl DaemonState {
         Ok(device_id)
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) async fn reroute_audio_output(&self, name: &str) -> Result<Option<DeviceId>> {
         let _ = self.providers().await?;
         let provider = self.require_embedded_player_provider()?;

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
+
+- `spotuify transfer` now keeps playback on the target device even if your Mac changes its default audio output during the hand-off, instead of letting the local player reclaim audio.
+- Transferring single-track playback back to your local `spotuify` device now resumes the track at its current position when Spotify delivers an empty transfer state.
+
 ## [0.1.123](https://github.com/planetaryescape/spotuify/compare/v0.1.122...v0.1.123) (2026-12-07)
 
 - `spotuify doctor` and daemon status now report the embedded player as connected right after startup registration or reconnect, instead of waiting up to 60 seconds for the next background health probe.
