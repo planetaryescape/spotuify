@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.125](https://github.com/planetaryescape/spotuify/compare/v0.1.124...v0.1.125) (2026-12-07)
+
+
+### Features
+
+* connect independent terminal clients over stdio ([8e8d1c5](https://github.com/planetaryescape/spotuify/commit/8e8d1c56d8403611d49f46c0701b7a278331fe0c))
+
+
+### Bug Fixes
+
+* update serde_json for validated IPC input ([12f81ea](https://github.com/planetaryescape/spotuify/commit/12f81ea3b3d91a4a8fc1f53be284211a332e44ac))
+
 ## [0.1.124](https://github.com/planetaryescape/spotuify/compare/v0.1.123...v0.1.124) (2026-12-07)
 
 - `spotuify transfer` now keeps playback on the target device even if your Mac changes its default audio output during the hand-off, instead of letting the local player reclaim audio.
