@@ -5,6 +5,26 @@ description: "Run the TUI, play a search result, and use pipeable commands."
 
 This page is the shortest path from a working install to music.
 
+## Try without a Spotify account
+
+Start an isolated `spotuify-demo` profile backed by local sample data:
+
+```bash
+spotuify demo
+```
+
+For CLI-only exploration without opening the TUI:
+
+```bash
+spotuify demo --no-tui
+spotuify search "luther" --limit 3 --format json
+spotuify demo status --format json
+spotuify demo exit
+spotuify demo reset
+```
+
+What you get: a separate `spotuify-demo` daemon and sample library that leave your real profile untouched.
+
 ## Open the TUI
 
 ```bash

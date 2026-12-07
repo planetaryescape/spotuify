@@ -110,11 +110,19 @@ spotuify login
 spotuify daemon start
 ```
 
-For local development and tests, use fake mode when you do not want live
-Spotify auth at all:
+For local development, testing, or trying `spotuify` without live Spotify auth, start the isolated demo sandbox:
 
 ```bash
-SPOTUIFY_FAKE_SPOTIFY=1 SPOTUIFY_CLIENT_ID=fake-client-id spotuify
+spotuify demo --no-tui
+spotuify search "luther" --format json
+spotuify demo exit
+```
+
+To reproduce rate limits, provider failures, or slow calls deterministically against the fake provider:
+
+```bash
+SPOTUIFY_FAKE_SPOTIFY=1 SPOTUIFY_FAKE_RATE_LIMIT=search:5:1 spotuify daemon restart
+spotuify search "luther" --source remote --format json
 ```
 
 ### Login redirect fails with `localhost`
@@ -295,6 +303,15 @@ spotuify logs tail 200
 ```
 
 `spotuify daemon install-service` registers a user-level Task Scheduler logon trigger. Global media keys (SMTC) work headlessly: the daemon spawns a hidden message-only window to host the System Media Transport Controls, so play/pause/next from the keyboard and the Windows volume flyout reach spotuify even with no TUI open.
+
+## Log retention and following logs
+
+Daemon logs rotate automatically by size and count (10 MiB per file and 7 files by default, configurable with `SPOTUIFY_LOG_MAX_SIZE_MB` and `SPOTUIFY_LOG_MAX_FILES`) and prune older daily logs. Follow the active log across rotations without dropping lines:
+
+```bash
+spotuify logs path
+spotuify logs tail 100 --follow
+```
 
 ## Bug report
 
