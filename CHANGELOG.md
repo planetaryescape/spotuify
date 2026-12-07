@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.126](https://github.com/planetaryescape/spotuify/compare/v0.1.125...v0.1.126) (2026-12-07)
+
+
+### Features
+
+* add fake-provider fault injection and spotuify demo sandbox ([0846e16](https://github.com/planetaryescape/spotuify/commit/0846e1688af47c6428ee460418ddbc47ba33cbe1))
+
+
+### Bug Fixes
+
+* buffer tracing events atomically, kill timed-out restarts, and tighten release tests ([74b46fe](https://github.com/planetaryescape/spotuify/commit/74b46fe14e278be47733ccf9631f52078362a475))
+* harden demo isolation, bulk undo recovery, log follow, supervisor restarts, and release publisher ([2d8aa5e](https://github.com/planetaryescape/spotuify/commit/2d8aa5ea6d3cc0101d0894d473b8b971136975fd))
+* preserve undo error cause, return retryable sync timeout, and reap timed-out probes ([a61ccb4](https://github.com/planetaryescape/spotuify/commit/a61ccb44dec024ee830eba28eeb1e7e07fafaa20))
+* strip demo file overrides, fail partial bulk undo, and bound lock and discovery waits ([10753fd](https://github.com/planetaryescape/spotuify/commit/10753fd509964f6e8e4f5f2beb36f12d5328c98e))
+* sync-lock ops undo, bound daemon log storage, and delegate supervised restarts ([87010a2](https://github.com/planetaryescape/spotuify/commit/87010a20bfca46a94f8f694270a07f5d2b7332ec))
+
+
+### Performance
+
+* tune dev profile, prune unused dependencies, and add standalone spotuify-tui binary ([cc608df](https://github.com/planetaryescape/spotuify/commit/cc608df8ac48a7b632fb6300361e325b39c400cc))
+
+
+### Refactoring
+
+* move inline tests out of oversized TUI and daemon files ([c0542b4](https://github.com/planetaryescape/spotuify/commit/c0542b407ac8c355144e32870a3017000508f23d))
+
+
+### Documentation
+
+* sync repo and site docs with v0.1.125 ([a9f2d9c](https://github.com/planetaryescape/spotuify/commit/a9f2d9c530229de7ffe09c81404442968f29180f))
+
 ## [0.1.125](https://github.com/planetaryescape/spotuify/compare/v0.1.124...v0.1.125) (2026-12-07)
 
 - Open two terminal players and the visualizer keeps its full frame rate while either window has focus. Closing a window releases its focus vote.
