@@ -21,6 +21,20 @@ For fast TUI-only iteration against an already running daemon (skips linking the
 cargo run -p spotuify-tui --bin spotuify-tui
 ```
 
+To reproduce bugs without a real Spotify account, start the isolated fake-provider sandbox:
+
+```bash
+spotuify demo --no-tui
+spotuify search "luther" --format json
+spotuify demo exit
+```
+
+Inject deterministic provider faults against `FakeProvider` with:
+
+- `SPOTUIFY_FAKE_FAIL_OPERATION=<op>[:<count>]` (for example `playlist_items:1`)
+- `SPOTUIFY_FAKE_RATE_LIMIT=<op>:<retry_after_secs>[:<count>]` (for example `search:5:1`)
+- `SPOTUIFY_FAKE_DELAY_MS=<op>:<delay_ms>` (for example `transport.execute:250`)
+
 ## Non-negotiables
 
 - Player reliability first.

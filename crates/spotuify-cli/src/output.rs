@@ -2614,7 +2614,7 @@ fn csv_media_row(position: &str, item: &MediaItem) -> String {
     ])
 }
 
-fn csv_row(values: &[&str]) -> String {
+pub(crate) fn csv_row(values: &[&str]) -> String {
     values
         .iter()
         .map(|value| csv_value(value))

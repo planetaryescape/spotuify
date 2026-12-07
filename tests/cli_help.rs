@@ -42,6 +42,10 @@ fn cli_help_snapshots_cover_command_tree() {
         ("cli_help_daemon_restart", &["daemon", "restart", "--help"]),
         ("cli_help_daemon_connect", &["daemon", "connect", "--help"]),
         ("cli_help_daemon_status", &["daemon", "status", "--help"]),
+        ("cli_help_demo", &["demo", "--help"]),
+        ("cli_help_demo_status", &["demo", "status", "--help"]),
+        ("cli_help_demo_exit", &["demo", "exit", "--help"]),
+        ("cli_help_demo_reset", &["demo", "reset", "--help"]),
         ("cli_help_status", &["status", "--help"]),
         ("cli_help_devices", &["devices", "--help"]),
         ("cli_help_providers", &["providers", "--help"]),
@@ -207,7 +211,7 @@ fn cli_help_snapshots_cover_command_tree() {
         ("cli_help_events", &["events", "--help"]),
     ];
 
-    assert_eq!(cases.len(), 121);
+    assert_eq!(cases.len(), 125);
     for (name, args) in cases {
         assert_help_snapshot(name, args);
     }
