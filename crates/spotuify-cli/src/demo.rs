@@ -224,14 +224,11 @@ mod tests {
         let _g = ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("SPOTUIFY_DEMO_MARKER_DIR", tmp.path());
+        for key in OVERRIDE_ENV_VARS {
+            std::env::remove_var(key);
+        }
         for key in [
             "SPOTUIFY_INSTANCE",
-            "SPOTUIFY_SOCKET",
-            "SPOTUIFY_DATA_DIR",
-            "SPOTUIFY_CONFIG_DIR",
-            "SPOTUIFY_CACHE_DIR",
-            "SPOTUIFY_RUNTIME_DIR",
-            "SPOTUIFY_LOG_DIR",
             "SPOTUIFY_FAKE_SPOTIFY",
             "SPOTUIFY_FAKE_DATASET",
         ] {

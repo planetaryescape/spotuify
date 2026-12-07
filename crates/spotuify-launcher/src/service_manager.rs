@@ -9,6 +9,8 @@ async fn run_bounded_output(
     args: &[String],
     timeout: Duration,
 ) -> anyhow::Result<Output> {
+    use tokio::io::AsyncReadExt as _;
+
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -16,14 +18,45 @@ async fn run_bounded_output(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let child = command.spawn()?;
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+    let mut child = command.spawn()?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let wait_and_read = async {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let read_stdout = async {
+            if let Some(ref mut pipe) = stdout_pipe {
+                pipe.read_to_end(&mut stdout).await?;
+            }
+            std::io::Result::Ok(())
+        };
+        let read_stderr = async {
+            if let Some(ref mut pipe) = stderr_pipe {
+                pipe.read_to_end(&mut stderr).await?;
+            }
+            std::io::Result::Ok(())
+        };
+        let (status_res, out_res, err_res) = tokio::join!(child.wait(), read_stdout, read_stderr);
+        let status = status_res?;
+        out_res?;
+        err_res?;
+        std::io::Result::Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    match tokio::time::timeout(timeout, wait_and_read).await {
         Ok(result) => Ok(result?),
-        Err(_) => anyhow::bail!(
-            "`{program} {}` timed out after {}s",
-            args.join(" "),
-            timeout.as_secs()
-        ),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            anyhow::bail!(
+                "`{program} {}` timed out after {}s",
+                args.join(" "),
+                timeout.as_secs()
+            )
+        }
     }
 }
 
