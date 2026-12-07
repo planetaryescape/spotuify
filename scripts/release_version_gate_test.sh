@@ -27,9 +27,15 @@ expect_ok() {
 
 expect_fail() {
   local label="$1"
-  shift
+  local expected_err="$2"
+  shift 2
   if bash "${gate}" "$@" "${tmp}/Cargo.toml" >"${tmp}/out" 2>&1; then
     echo "expected failure: ${label}" >&2
+    cat "${tmp}/out" >&2
+    return 1
+  fi
+  if ! grep -Fq "${expected_err}" "${tmp}/out"; then
+    echo "unexpected error for ${label}: expected '${expected_err}'" >&2
     cat "${tmp}/out" >&2
     return 1
   fi
@@ -37,16 +43,19 @@ expect_fail() {
 
 write_manifest "1.2.3"
 expect_ok "tag matches Cargo workspace version" v1.2.3
-expect_fail "tag version differs from Cargo workspace version" v1.2.4
-expect_fail "release ref must be a version tag" main
+expect_fail "tag version differs from Cargo workspace version" "does not match Cargo workspace version" v1.2.4
+expect_fail "release ref must be a version tag" "must be a semver tag" main
 
-write_manifest "2.0.0-beta.1"
-expect_ok "pre-release tag matches Cargo workspace version" v2.0.0-beta.1
+cat > "${tmp}/Cargo.toml" <<'EOF'
+[workspace.package] # inline comment
+version = "2.0.0-beta.1"
+EOF
+expect_ok "pre-release tag matches Cargo workspace version with header comment" v2.0.0-beta.1
 
 cat > "${tmp}/Cargo.toml" <<'EOF'
 [workspace]
 members = []
 EOF
-expect_fail "workspace package version is required" v1.2.3
+expect_fail "workspace package version is required" "Could not find workspace.package.version" v1.2.3
 
 echo "release_version_gate_test: ok"

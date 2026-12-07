@@ -122,4 +122,18 @@ run "$work/art" >/dev/null
 [[ "$(state)" == published ]] || fail "create race: not published"
 grep -q -- 'release edit v1 --notes-file' "$FAKE/log" || fail "create race: did not adopt competing draft"
 
+setup draft; touch "$FAKE/lookup_error"
+! run "$work/art" >/dev/null 2>&1 || fail "lookup error did not fail"
+[[ "$(state)" == draft ]] || fail "lookup error: changed state"
+
+setup draft; touch "$FAKE/asset_lookup_error"
+! run "$work/art" >/dev/null 2>&1 || fail "asset lookup error did not fail"
+[[ "$(state)" == draft ]] || fail "asset lookup error: published anyway"
+
+setup published
+echo 7 > "$FAKE/assets/spotuify-v1-linux.tar.gz"
+echo 3 > "$FAKE/assets/spotuify-v1-linux.tar.gz.sha256"
+touch "$FAKE/download_error"
+! run "$work/art" >/dev/null 2>&1 || fail "download error did not fail"
+
 echo "publish_github_release_test: ok"

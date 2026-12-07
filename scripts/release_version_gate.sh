@@ -18,7 +18,7 @@ fi
 cargo_version="$(
   awk '
     /^\[/ {
-      in_workspace_package = ($0 == "[workspace.package]")
+      in_workspace_package = ($0 ~ /^\[workspace\.package\][[:space:]]*(#.*)?$/)
       next
     }
     in_workspace_package && /^[[:space:]]*version[[:space:]]*=/ {

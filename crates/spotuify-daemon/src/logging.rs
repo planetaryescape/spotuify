@@ -181,11 +181,11 @@ impl BoundedLogWriter {
     fn new(dir: PathBuf, budget: LogBudget) -> io::Result<Self> {
         spotuify_protocol::paths::ensure_private_dir(&dir).map_err(io::Error::other)?;
         let writer = Self { dir, budget };
-        writer.commit(&[], false)?;
+        writer.commit(&[], false, true)?;
         Ok(writer)
     }
 
-    fn commit(&self, bytes: &[u8], oversized: bool) -> io::Result<()> {
+    fn commit(&self, bytes: &[u8], oversized: bool, scan_archives: bool) -> io::Result<()> {
         let _lock = lock_log_dir(&self.dir)?;
         let omitted;
         let mut record = bytes;
@@ -195,7 +195,6 @@ impl BoundedLogWriter {
         }
         let active = self.dir.join(LOG_NAME);
         let mut file = regular_open(&active, true, true)?;
-        let _ = spotuify_protocol::paths::secure_private_file_if_exists(&active);
         let len = file.metadata()?.len();
         let startup_notice;
         if len > self.budget.max_file_bytes && record.is_empty() {
@@ -206,6 +205,7 @@ impl BoundedLogWriter {
         if record.len() as u64 > self.budget.max_file_bytes {
             return Err(io::Error::other("log diagnostic exceeds size cap"));
         }
+        let mut rotated = false;
         if len > self.budget.max_file_bytes
             || len.saturating_add(record.len() as u64) > self.budget.max_file_bytes
         {
@@ -238,19 +238,23 @@ impl BoundedLogWriter {
                     return Err(error);
                 }
             };
+            rotated = true;
         }
-        let mut retained = legacy_daily_archives(&self.dir)?;
-        retained.extend(rotated_archives(&self.dir)?);
-        for path in &retained {
-            let _ = spotuify_protocol::paths::secure_private_file_if_exists(path);
-            if path.symlink_metadata()?.len() > self.budget.max_file_bytes {
+        if scan_archives || rotated {
+            let _ = spotuify_protocol::paths::secure_private_file_if_exists(&active);
+            let mut retained = legacy_daily_archives(&self.dir)?;
+            retained.extend(rotated_archives(&self.dir)?);
+            for path in &retained {
+                let _ = spotuify_protocol::paths::secure_private_file_if_exists(path);
+                if path.symlink_metadata()?.len() > self.budget.max_file_bytes {
+                    fs::remove_file(path)?;
+                }
+            }
+            retained.retain(|p| p.exists());
+            let excess = retained.len().saturating_sub(self.budget.max_files - 1);
+            for path in retained.into_iter().take(excess) {
                 fs::remove_file(path)?;
             }
-        }
-        retained.retain(|p| p.exists());
-        let excess = retained.len().saturating_sub(self.budget.max_files - 1);
-        for path in retained.into_iter().take(excess) {
-            fs::remove_file(path)?;
         }
         let start = file.metadata()?.len();
         if let Err(error) = file.write_all(record) {
@@ -286,7 +290,7 @@ impl Write for BoundedRecord<'_> {
 impl Drop for BoundedRecord<'_> {
     fn drop(&mut self) {
         if !self.bytes.is_empty() || self.oversized {
-            let _ = self.writer.commit(&self.bytes, self.oversized);
+            let _ = self.writer.commit(&self.bytes, self.oversized, false);
         }
     }
 }
@@ -316,7 +320,8 @@ pub fn init_with_format(format: LogFormat) -> Result<WorkerGuard> {
     let budget = LogBudget::from_env_or_default().context("invalid log storage budget")?;
     let bounded = BoundedLogWriter::new(dir.clone(), budget)
         .with_context(|| format!("failed to init bounded log at {}", dir.display()))?;
-    let (writer, guard) = tracing_appender::non_blocking(BoundedIoAdapter(bounded));
+    let (non_blocking, guard) = tracing_appender::non_blocking(BoundedIoAdapter(bounded));
+    let writer = EventBufferingMakeWriter(non_blocking);
     let filter = resolve_log_filter();
 
     match format {
@@ -347,12 +352,61 @@ struct BoundedIoAdapter(BoundedLogWriter);
 impl Write for BoundedIoAdapter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let oversized = buf.len() > MAX_RECORD_BYTES;
-        self.0.commit(buf, oversized)?;
+        self.0.commit(buf, oversized, false)?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+struct EventBufferingMakeWriter(tracing_appender::non_blocking::NonBlocking);
+
+struct BufferedEventWriter<'a> {
+    inner: &'a tracing_appender::non_blocking::NonBlocking,
+    bytes: Vec<u8>,
+    oversized: bool,
+}
+
+impl Write for BufferedEventWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !self.oversized && self.bytes.len().saturating_add(buf.len()) <= MAX_RECORD_BYTES {
+            self.bytes.extend_from_slice(buf);
+        } else {
+            self.bytes.clear();
+            self.oversized = true;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for BufferedEventWriter<'_> {
+    fn drop(&mut self) {
+        if self.oversized {
+            let omitted = diagnostic_record("log record omitted: exceeds bounded record/file size");
+            let mut sink = self.inner.clone();
+            let _ = sink.write_all(&omitted);
+        } else if !self.bytes.is_empty() {
+            let mut sink = self.inner.clone();
+            let _ = sink.write_all(&self.bytes);
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for EventBufferingMakeWriter {
+    type Writer = BufferedEventWriter<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        BufferedEventWriter {
+            inner: &self.0,
+            bytes: Vec::new(),
+            oversized: false,
+        }
     }
 }
 
@@ -477,7 +531,7 @@ mod tests {
         let writer = BoundedLogWriter::new(temp.path().to_path_buf(), budget).expect("init");
         let record = b"{\"line\":1,\"msg\":\"bounded log test record\"}\n";
         for _ in 0..40 {
-            writer.commit(record, false).expect("commit");
+            writer.commit(record, false, false).expect("commit");
         }
         let archives = rotated_archives(temp.path()).expect("archives");
         assert!(archives.len() <= 2);

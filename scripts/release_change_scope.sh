@@ -51,7 +51,7 @@ while IFS= read -r path; do
   case "${path}" in
     Cargo.toml|Cargo.lock|crates/*/Cargo.toml)
       ;;
-    .github/workflows/release.yml|.github/workflows/release-please.yml|.github/actions/*|scripts/ci-cargo|scripts/release_change_scope.sh|scripts/publish_github_release.sh|scripts/release_version_gate.sh)
+    .github/workflows/release.yml|.github/workflows/release-please.yml|.github/actions/*|scripts/ci-cargo|scripts/release_change_scope.sh|scripts/publish_github_release.sh|scripts/release_version_gate.sh|scripts/verify_release_checksums.sh)
       cli_changed=true
       ;;
     scripts/render_homebrew_formula.sh|scripts/smoke.sh|scripts/sign_macos_cli.sh)

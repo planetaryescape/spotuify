@@ -17,7 +17,10 @@ impl ServiceOwner {
         }
     }
 
-    pub(crate) fn restart(&self) -> anyhow::Result<()> {
+    pub(crate) async fn restart_with_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<()> {
         let (program, args) = match self {
             Self::SystemdUser { unit } => (
                 "systemctl",
@@ -35,7 +38,24 @@ impl ServiceOwner {
                 ],
             ),
         };
-        let output = Command::new(program).args(&args).output()?;
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let child = command.spawn()?;
+        let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(result) => result?,
+            Err(_) => {
+                anyhow::bail!(
+                    "`{program} {}` timed out after {}s",
+                    args.join(" "),
+                    timeout.as_secs()
+                );
+            }
+        };
         if output.status.success() {
             return Ok(());
         }
@@ -123,7 +143,16 @@ fn systemd_owner(pid: u32) -> Option<ServiceOwner> {
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     let owner = systemd_unit_from_cgroup(&cgroup)?;
     let is_service = match std::fs::read(format!("/proc/{pid}/environ")) {
-        Ok(environ) => exec_started_by_systemd(&environ, pid),
+        Ok(environ) => {
+            if environ
+                .split(|byte| *byte == 0)
+                .any(|entry| entry.starts_with(b"SPOTUIFY_DAEMON_CLIENT_AUTOSTART="))
+            {
+                false
+            } else {
+                exec_started_by_systemd(&environ, pid) || systemd_main_pid(&owner) == Some(pid)
+            }
+        }
         Err(_) => systemd_main_pid(&owner) == Some(pid),
     };
     is_service.then_some(owner)
