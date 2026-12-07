@@ -30,12 +30,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           fetch-depth: 0
-      - name: Validate release ref
-        run: |
-          if ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
-            echo "::error ::release workflow must run on a v* tag, got ${GITHUB_REF_NAME}"
-            exit 1
-          fi
+      - name: Verify release tag matches Cargo version
+        run: bash ./scripts/release_version_gate.sh "${GITHUB_REF_NAME}" Cargo.toml
       - name: Verify release changelog
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -240,6 +236,9 @@ jobs:
     name: GitHub Release
     runs-on: ubuntu-latest
     needs: [plan, release-smoke, build-binaries]
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false
     # The macOS DMG is built locally (the app needs the macOS 26 SDK, which CI
     # runners don't have) and attached to the release manually — see
     # clients/macos/scripts/build-dmg.sh. CI ships binaries + Homebrew.
@@ -251,6 +250,15 @@ jobs:
         || (needs.plan.outputs.has_artifacts != 'true' && needs.build-binaries.result == 'skipped'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v ver="## [${VERSION}]" '
+            index($0, ver) == 1 { found = 1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > CHANGELOG_RELEASE.md
+          test -s CHANGELOG_RELEASE.md
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.build-binaries.result == 'success'
         with:
@@ -261,21 +269,20 @@ jobs:
         if: needs.build-binaries.result == 'success'
         run: scripts/verify_release_checksums.sh artifacts
 
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        if: needs.build-binaries.result == 'success'
-        with:
-          files: artifacts/*
-          generate_release_notes: true
-          overwrite_files: false
-
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
-        if: needs.build-binaries.result == 'skipped'
-        with:
-          generate_release_notes: true
+      - name: Upload assets, then publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_ARTIFACTS: ${{ needs.build-binaries.result == 'success' }}
+        run: |
+          if [ "${HAS_ARTIFACTS}" = "true" ]; then
+            bash ./scripts/publish_github_release.sh "${GITHUB_REF_NAME}" CHANGELOG_RELEASE.md artifacts
+          else
+            bash ./scripts/publish_github_release.sh "${GITHUB_REF_NAME}" CHANGELOG_RELEASE.md
+          fi
 
   homebrew:
     name: Homebrew Formula
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [plan, github-release]
     if: needs.plan.outputs.cli_changed == 'true' && needs.github-release.result == 'success'
     steps:
@@ -310,17 +317,14 @@ jobs:
           git -C tap add Formula/spotuify.rb
           git -C tap commit -m "spotuify ${VERSION}"
           git -C tap push origin HEAD:main
-      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # master
-      - name: Install bubblewrap (Homebrew Linux sandbox)
-        # Homebrew on Linux now refuses to install without bubblewrap
-        # for its build sandbox — broke the verify step on v0.1.60.
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
+  homebrew-verify:
+    name: Verify Homebrew install (macOS)
+    runs-on: macos-15
+    needs: [plan, homebrew]
+    if: needs.plan.outputs.cli_changed == 'true' && needs.homebrew.result == 'success'
+    steps:
       - name: Verify Homebrew install
-        env:
-          # ubuntu-latest's AppArmor blocks rootless bubblewrap (broke
-          # the verify on v0.1.62 even with bubblewrap installed). The
-          # sandbox protects nothing on a throwaway smoke runner.
-          HOMEBREW_NO_SANDBOX_LINUX: "1"
         run: |
           brew update
           brew tap planetaryescape/spotuify
