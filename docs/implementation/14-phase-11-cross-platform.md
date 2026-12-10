@@ -28,9 +28,13 @@ truth:
 - The CLI release matrix has guarded Developer ID signing and notarization
   steps, but the v0.1.102 release logs show the repository secrets were absent.
   Both macOS CLI archives therefore shipped unsigned and not notarized.
-- Release Please uses `release-type = "simple"` for changelog, manifest, and
-  `Cargo.toml`; `.github/workflows/release-lockfile.yml` owns `Cargo.lock`
-  synchronization for release PRs.
+- Release Please uses `release-type = "simple"` with `"draft": true` and
+  `"force-tag-creation": true` to update `CHANGELOG.md`,
+  `.release-please-manifest.json`, workspace `Cargo.toml`, and all 18 in-repo
+  workspace package entries in `Cargo.lock` (excluding vendored `sqlx-sqlite`)
+  in a single commit. `.github/workflows/release-lockfile.yml` was removed in
+  `v0.1.126` (`D-066`). `scripts/publish_github_release.sh` uploads and verifies
+  all assets before publishing the draft release.
 - Auth storage now uses private files under `<config_dir>/auth/` on every
   platform. macOS Keychain support and the `keyring` dependency were removed.
 
@@ -88,7 +92,7 @@ std::env::set_var("PULSE_PROP_stream.description", "Spotify (spotuify)");
 ### Souvlaki / system media controls (cross-reference Phase 14)
 - Linux: works in daemon mode (no window handle needed for D-Bus MPRIS).
 - macOS: requires AppKit `NSApplication.shared` event loop. If daemon is detached and there's no TUI front-end alive, MPRIS-equivalent unavailable. Strategy: route media-key events through the daemon-aware MPRIS layer only when a UI process is alive; for headless daemon, skip media controls and document.
-- Windows: SMTC requires a window handle. Same strategy as macOS — hidden window only when a UI is up.
+- Windows: SMTC works headlessly because the daemon spawns a hidden message-only window (`SPOTUIFY_NO_MEDIA_CONTROLS=1` disables it).
 
 ### Cross-compilation & releases
 - Current implementation is a hand-rolled `cargo build --target <triple>` matrix
@@ -126,11 +130,13 @@ std::env::set_var("PULSE_PROP_stream.description", "Spotify (spotuify)");
 ### release-please integration
 - `.release-please-manifest.json` and `release-please-config.json` drive the
   release PR and changelog.
-- `release-type = "simple"` updates `CHANGELOG.md`, the manifest, and
-  workspace `Cargo.toml`. It does not update `Cargo.lock` by itself.
-- `.github/workflows/release-lockfile.yml` runs only on same-repo
-  release-please PRs and commits `Cargo.lock` when `cargo update --workspace`
-  changes workspace package versions.
+- `release-type = "simple"` updates `CHANGELOG.md`, the manifest, workspace
+  `Cargo.toml`, and all 18 in-repo workspace entries in `Cargo.lock` via a
+  JSONPath `extra-files` selector (excluding vendored `sqlx-sqlite`), keeping
+  each release PR to a single commit without a separate lockfile workflow
+  (`.github/workflows/release-lockfile.yml` was removed in `v0.1.126`, `D-066`).
+- `scripts/check_lockfile_versions.sh` still runs in CI to catch lockfile drift
+  on feature branches.
 - The tag-driven release workflow decides artifact scope with
   `scripts/release_change_scope.sh`; docs-only or metadata-only tags can create
   a GitHub Release without rebuilding binaries or Homebrew.
