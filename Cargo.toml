@@ -102,7 +102,7 @@ semver = "1"
 bytes = "1"
 sha2 = "0.11"
 unicode-bidi = "0.3"
-sysinfo = "0.36"
+sysinfo = "0.40"
 
 # Database
 sqlx = { version = "0.8", default-features = false, features = [
