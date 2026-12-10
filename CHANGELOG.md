@@ -2,12 +2,10 @@
 
 ## [0.1.127](https://github.com/planetaryescape/spotuify/compare/v0.1.126...v0.1.127) (2026-12-10)
 
-
-### Documentation
-
-* align troubleshooting fault-injection wording with example ([ea5f8a2](https://github.com/planetaryescape/spotuify/commit/ea5f8a250446104af8f652ccc7bfb33e8151c535))
-* document demo sandbox, log budget, supervised restarts, and v0.1.126 decisions ([02ecbf6](https://github.com/planetaryescape/spotuify/commit/02ecbf63875dc5ff77d43e6e1aed028aa40aaaee))
-* tighten fault-injection example, delegation rule, and decision log wording ([baca6a5](https://github.com/planetaryescape/spotuify/commit/baca6a5c0b411620f20502cf9c024b22600dfecc))
+- Added `spotuify demo` examples to `README.md` and the quick-start guide, and updated the CLI command count to 66.
+- Documented fake-provider fault injection (`SPOTUIFY_FAKE_FAIL_OPERATION`, `SPOTUIFY_FAKE_RATE_LIMIT`, `SPOTUIFY_FAKE_DELAY_MS`), bounded daemon log rotation (`SPOTUIFY_LOG_MAX_SIZE_MB`, `SPOTUIFY_LOG_MAX_FILES`) with `spotuify logs tail --follow`, and `systemd --user` or `launchd` restart delegation across the reference guides.
+- Recorded architectural decisions `D-066` through `D-069` in `docs/blueprint/13-decision-log.md`.
+- Updated `css-what` to `8.1.0` in the documentation site to fix three moderate npm advisories (`GHSA-4x64-245j-54h4`, `GHSA-2xp8-p559-r942`, `GHSA-9j36-46c5-8qff`). No CLI or daemon code changed since `0.1.126`.
 
 ## [0.1.126](https://github.com/planetaryescape/spotuify/compare/v0.1.125...v0.1.126) (2026-12-07)
 
