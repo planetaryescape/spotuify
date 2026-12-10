@@ -5514,7 +5514,7 @@ name = "spotuify-cli"
 version = "0.1.127"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "clap_complete",
@@ -5568,7 +5568,7 @@ version = "0.1.127"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "dirs",
@@ -5738,7 +5738,7 @@ version = "0.1.127"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "fs2",
  "futures",
