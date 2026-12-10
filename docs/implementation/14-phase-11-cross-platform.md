@@ -34,7 +34,8 @@ truth:
   workspace package entries in `Cargo.lock` (excluding vendored `sqlx-sqlite`)
   in a single commit. `.github/workflows/release-lockfile.yml` was removed in
   `v0.1.126` (`D-066`). `scripts/publish_github_release.sh` uploads and verifies
-  all assets before publishing the draft release.
+  all CI CLI archives and checksums before publishing the draft release; macOS
+  DMG builds are signed, notarized, and uploaded separately afterwards.
 - Auth storage now uses private files under `<config_dir>/auth/` on every
   platform. macOS Keychain support and the `keyring` dependency were removed.
 
