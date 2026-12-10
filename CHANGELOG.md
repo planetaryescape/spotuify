@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.127](https://github.com/planetaryescape/spotuify/compare/v0.1.126...v0.1.127) (2026-12-10)
+
+
+### Documentation
+
+* align troubleshooting fault-injection wording with example ([ea5f8a2](https://github.com/planetaryescape/spotuify/commit/ea5f8a250446104af8f652ccc7bfb33e8151c535))
+* document demo sandbox, log budget, supervised restarts, and v0.1.126 decisions ([02ecbf6](https://github.com/planetaryescape/spotuify/commit/02ecbf63875dc5ff77d43e6e1aed028aa40aaaee))
+* tighten fault-injection example, delegation rule, and decision log wording ([baca6a5](https://github.com/planetaryescape/spotuify/commit/baca6a5c0b411620f20502cf9c024b22600dfecc))
+
 ## [0.1.126](https://github.com/planetaryescape/spotuify/compare/v0.1.125...v0.1.126) (2026-12-07)
 
 - Run `spotuify demo` to try the player and CLI in an isolated `spotuify-demo` profile backed by local sample data, without touching your Spotify account or live daemon. Manage the sandbox with `spotuify demo status`, `spotuify demo exit`, and `spotuify demo reset`.
