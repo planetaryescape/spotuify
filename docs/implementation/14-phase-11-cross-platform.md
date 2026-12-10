@@ -92,7 +92,7 @@ std::env::set_var("PULSE_PROP_stream.description", "Spotify (spotuify)");
 ### Souvlaki / system media controls (cross-reference Phase 14)
 - Linux: works in daemon mode (no window handle needed for D-Bus MPRIS).
 - macOS: requires AppKit `NSApplication.shared` event loop. If daemon is detached and there's no TUI front-end alive, MPRIS-equivalent unavailable. Strategy: route media-key events through the daemon-aware MPRIS layer only when a UI process is alive; for headless daemon, skip media controls and document.
-- Windows: SMTC works headlessly because the daemon spawns a hidden message-only window (`SPOTUIFY_NO_MEDIA_CONTROLS=1` disables it).
+- Windows: SMTC works headlessly because the daemon spawns a hidden window (`SPOTUIFY_NO_MEDIA_CONTROLS=1` disables it).
 
 ### Cross-compilation & releases
 - Current implementation is a hand-rolled `cargo build --target <triple>` matrix
