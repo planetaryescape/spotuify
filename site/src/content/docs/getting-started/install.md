@@ -114,10 +114,10 @@ Choose a release whose Assets list includes a DMG and its checksum on the
 CLI release can have no app asset, so a `latest/download/Spotuify.dmg` URL can
 return 404.
 
-For example, `v0.1.125` publishes a signed, Apple-notarized, stapled universal DMG (`arm64` and `x86_64`) with the matching `0.1.125` CLI bundled inside. Replace the version with the app release you selected:
+For example, `v0.1.127` publishes a signed, Apple-notarized, stapled universal DMG (`arm64` and `x86_64`) with the matching `0.1.127` CLI bundled inside. Replace the version with the app release you selected:
 
 ```bash
-VERSION="0.1.125"
+VERSION="0.1.127"
 DMG="Spotuify-${VERSION}.dmg"
 BASE="https://github.com/planetaryescape/spotuify/releases/download/v${VERSION}"
 curl -fsSLO "$BASE/$DMG"
@@ -125,7 +125,7 @@ curl -fsSLO "$BASE/$DMG.sha256"
 printf '%s  %s\n' "$(awk 'NR == 1 { print $1 }' "$DMG.sha256")" "$DMG" | shasum -a 256 -c -
 ```
 
-The checksum command accepts a digest-only file as well as a checksum line that includes a filename. Expect `Spotuify-0.1.125.dmg: OK` for that example. After verification, open the DMG and drag `Spotuify.app` to `Applications`.
+The checksum command accepts a digest-only file as well as a checksum line that includes a filename. Expect `Spotuify-0.1.127.dmg: OK` for that example. After verification, open the DMG and drag `Spotuify.app` to `Applications`.
 
 The app bundles a backend, so compare its release with the installed CLI before expecting the same fixes. The build script signs with a Developer ID when a signing identity is available and notarizes when `SPOTUIFY_NOTARY_PROFILE` is set. If a release DMG is unsigned or not notarized, macOS may require first-launch approval.
 
